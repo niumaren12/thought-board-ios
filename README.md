@@ -4,5 +4,13 @@ iPhone 原生单机看板。首轮以 iPhone 15 竖屏和 Grok 的 B「温柔小
 
 - SwiftUI 绘制自由画布、项目和编辑界面，布局使用当前容器尺寸与动态安全区。
 - SwiftData 保存正文、项目归属和软删除状态。Apple Speech 只使用设备端中文转写。
-- 真机使用 Xcode 的 Apple 账户 Personal Team 自动签名。保持同一签名团队与 Bundle ID 做覆盖安装。
 - 设计和工程约束见 [本轮计划](docs/iphone15-local-plan.md)。
+
+## 安装到自己的 iPhone
+
+1. 在 Xcode 的 `Settings → Apple Accounts` 添加 Apple 账户。
+2. 连接 iPhone 并解锁。打开 iPhone 的 `设置 → 隐私与安全性 → 开发者模式`，按提示重启并确认。
+3. 打开 `ThoughtBoard.xcodeproj`，在 `ThoughtBoard` 的 `Signing & Capabilities` 保持自动签名，选择自己的签名团队。
+4. 在 Xcode 顶部选中这台 iPhone，按 `⌘R` 安装并启动。主屏幕的应用名是「想法看板」。[Apple 真机安装文档](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices)
+
+免费 Personal Team 的描述文件签发后七天到期。用同一签名团队和 Bundle ID 再次运行 `⌘R` 覆盖安装。覆盖前保留原 App，可以在 App 内导出一份看板数据备份。[Apple 个人团队说明](https://developer.apple.com/help/account/basics/about-your-developer-account/)
