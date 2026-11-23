@@ -69,6 +69,22 @@ final class BoardRepositoryTests: XCTestCase {
         XCTAssertEqual(store.unassigned.map(\.id), [second.id])
     }
 
+    /// 复制项目时按界面顺序编号，保留多行原文，跳过软删除和未归类的念头。
+    @MainActor
+    func testCopyProjectTextMatchesVisibleIdeas() throws {
+        let store = try memoryStore()
+        let project = try store.createProject(name: "书房", colorToken: "sand")
+        XCTAssertEqual(store.copyText(for: project), "书房")
+        try store.createIdea(text: "书架\n先量墙面", source: .typed, projectID: project.id)
+        let removed = try store.createIdea(text: "已经删除", source: .typed, projectID: project.id)
+        try store.createIdea(text: "灯具 👋", source: .typed, projectID: project.id)
+        try store.createIdea(text: "未归类", source: .typed)
+        try store.softDeleteIdea(removed.id)
+        let texts = store.activeIdeas(in: project.id).map(\.text)
+        XCTAssertEqual(Set(texts), ["书架\n先量墙面", "灯具 👋"])
+        XCTAssertEqual(store.copyText(for: project), "书房\n\n1. \(texts[0])\n\n2. \(texts[1])")
+    }
+
     /// 首页撤销保留原正文、时间和标识，同一撤销最多恢复一份。
     @MainActor
     func testCanvasDeletionUndoAndEmptyInput() throws {

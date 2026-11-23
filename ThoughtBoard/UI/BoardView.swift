@@ -10,8 +10,10 @@ struct BoardView: View {
     @State private var route: BoardRoute?
     @State private var pendingRoute: BoardRoute?
     @State private var pendingProject: UUID?
-    @State private var voice: VoiceTarget?
-    @State private var seed = UInt64.random(in: 1...UInt64.max)
+    @State private var voice: VoiceCaptureState?
+    // 视图重建时沿用进程种子，只有冷启动或主动散落才换布局。
+    private static let launchSeed = UInt64.random(in: 1...UInt64.max)
+    @State private var seed = BoardView.launchSeed
     @State private var homeDraft = ""
     @State private var projectDrafts: [UUID: String] = [:]
     @State private var homeFocused = false
@@ -37,7 +39,7 @@ struct BoardView: View {
                     if let project = repository.projects.first(where: { $0.id == id }) {
                         ProjectDetail(
                             project: project, repository: repository, draft: draft(for: id),
-                            onWrite: { saveText(in: id) }, onSpeak: { voice = VoiceTarget(projectID: id) },
+                            onWrite: { saveText(in: id) }, onSpeak: { handleVoicePress($0, projectID: id) },
                             onEditIdea: { route = .idea($0) }, onEditProject: { route = .project(id) },
                             onMoveToCanvas: moveToCanvas,
                             onNotice: { show($0) }, onRemoved: { path.removeLast() }, notice: notice
@@ -47,21 +49,17 @@ struct BoardView: View {
                     }
                 }
         }
+        .accessibilityHidden(voice != nil)
+        .overlay {
+            if let voice {
+                VoiceCaptureView(capture: voice, onSave: { text, id, projectID in
+                    let existingTarget = repository.projects.contains { $0.id == projectID } ? projectID : nil
+                    try repository.createIdea(text: text, source: .speech, projectID: existingTarget, id: id)
+                }, onClose: { self.voice = nil })
+            }
+        }
         .tint(Cosmos.accent)
         .sheet(item: $route, onDismiss: resumePresentation, content: sheet)
-        .fullScreenCover(item: $voice) { target in
-            VoiceCaptureView(projectID: target.projectID, isAlreadySaved: { id in
-                repository.ideas.contains { $0.id == id }
-            }, onSave: { text, id, projectID in
-                let existingTarget = repository.projects.contains { $0.id == projectID } ? projectID : nil
-                try repository.createIdea(text: text, source: .speech, projectID: existingTarget, id: id)
-            }, onUseText: { text, projectID in
-                if !text.isEmpty, draft(for: projectID).wrappedValue.isEmpty {
-                    draft(for: projectID).wrappedValue = text
-                }
-                voice = nil
-            }, onClose: { voice = nil })
-        }
         .alert("删除这个念头？", isPresented: Binding(
             get: { deleting != nil }, set: { if !$0 { deleting = nil } }
         ), presenting: deleting) { item in
@@ -112,7 +110,7 @@ struct BoardView: View {
 
             TimelineView(.periodic(from: Date(), by: 60)) { context in
                 Text(greeting(for: context.date))
-                    .font(CosmosType.font(17))
+                    .font(CosmosType.font(19))
                     .multilineTextAlignment(.center)
                     .foregroundStyle(Cosmos.ink)
                     .padding(.horizontal, 22)
@@ -122,7 +120,7 @@ struct BoardView: View {
 
             CanvasBoard(nodes: nodes, seed: seed,
                         suspended: scenePhase != .active || homeFocused || route != nil || voice != nil
-                            || !path.isEmpty || notice != nil || deleting != nil,
+                            || !path.isEmpty || notice != nil || deleting != nil || showingExporter,
                         driftEnabled: driftEnabled, onOpen: { node in
                 if node.isProject { path.append(node.id) } else { route = .idea(node.id) }
             }, onChooseProject: { route = .idea($0.id) }, onDrop: assign)
@@ -130,10 +128,42 @@ struct BoardView: View {
             if let notice { QuietNotice(text: notice.text, actionLabel: notice.actionLabel, action: notice.action) }
 
             InputDock(placeholder: "写下一个念头…", text: $homeDraft, onFocus: { homeFocused = $0 },
-                      onSend: { saveText(in: nil) }, onSpeak: { voice = VoiceTarget(projectID: nil) })
+                      onSend: { saveText(in: nil) }, onSpeak: { handleVoicePress($0, projectID: nil) })
         }
         .background(Cosmos.canvas.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
+    }
+
+    /// 用同一窗口的覆盖层承接转写，让原麦克风留在触摸链上直到松手。
+    private func handleVoicePress(_ event: VoicePressEvent, projectID: UUID?) {
+        if let voice {
+            voice.press(event)
+            return
+        }
+        guard scenePhase == .active else { return }
+        switch event {
+        case .began, .accessibilityActivate:
+            var service: any SpeechCaptureService = OnDeviceSpeechCapture()
+            var draftFile = VoiceCaptureDraftFile()
+            #if DEBUG && targetEnvironment(simulator)
+            let environment = ProcessInfo.processInfo.environment
+            if environment["THOUGHT_BOARD_UI_TEST_VOICE"] == "1",
+               let token = environment["THOUGHT_BOARD_UI_TEST_STORE"], let id = UUID(uuidString: token) {
+                service = UITestSpeechCapture()
+                draftFile = VoiceCaptureDraftFile(url: URL.temporaryDirectory
+                    .appending(path: "ui-test-" + id.uuidString, directoryHint: .isDirectory)
+                    .appending(path: "VoiceDraft.json"))
+            }
+            #endif
+            let capture = VoiceCaptureState(projectID: projectID, service: service, file: draftFile) { id in
+                repository.ideas.contains { $0.id == id }
+            }
+            capture.open()
+            voice = capture
+            capture.press(event)
+        case .ended, .cancelled:
+            break
+        }
     }
 
     @ViewBuilder
@@ -200,7 +230,7 @@ struct BoardView: View {
     }
 
     private var exportName: String {
-        "想法看板-" + Date().formatted(.iso8601.year().month().day().dateSeparator(.dash))
+        "小念头-" + Date().formatted(.iso8601.year().month().day().dateSeparator(.dash))
     }
 
     private func draft(for projectID: UUID?) -> Binding<String> {
@@ -277,11 +307,6 @@ struct Notice {
     let text: String
     var actionLabel: String? = nil
     var action: (() -> Void)? = nil
-}
-
-private struct VoiceTarget: Identifiable {
-    let id = UUID()
-    let projectID: UUID?
 }
 
 private enum BoardRoute: Identifiable {

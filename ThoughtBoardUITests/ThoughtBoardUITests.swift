@@ -31,16 +31,20 @@ final class ThoughtBoardUITests: XCTestCase {
         capture("首页项目和念头", in: app)
         idea.tap()
         XCTAssertTrue(app.textViews["idea-editor"].waitForExistence(timeout: 4))
+        app.buttons["copy-idea"].tap()
+        XCTAssertEqual(app.buttons["copy-idea"].label, "已复制念头")
         capture("念头编辑", in: app)
         app.buttons["完成"].tap()
         XCTAssertTrue(idea.waitForExistence(timeout: 4))
-        idea.press(forDuration: 0.28, thenDragTo: project, withVelocity: .slow, thenHoldForDuration: 0.23)
+        idea.press(forDuration: 0.01, thenDragTo: project, withVelocity: .slow, thenHoldForDuration: 0.23)
         let assigned = app.buttons.matching(NSPredicate(format: "label == %@", "项目，Study，1 个念头")).firstMatch
         XCTAssertTrue(assigned.waitForExistence(timeout: 4))
         XCTAssertFalse(idea.exists)
         capture("首页拖入后的项目", in: app)
         assigned.tap()
         XCTAssertTrue(app.staticTexts["1 个念头"].waitForExistence(timeout: 4))
+        app.buttons["copy-project"].tap()
+        XCTAssertTrue(app.staticTexts["已复制项目"].waitForExistence(timeout: 3))
         app.buttons["第01条的操作"].tap()
         app.buttons["删除"].tap()
         XCTAssertTrue(app.staticTexts["0 个念头 · 已删除 1"].waitForExistence(timeout: 4))
@@ -53,6 +57,89 @@ final class ThoughtBoardUITests: XCTestCase {
         assigned.tap()
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Measure the desk")).firstMatch.waitForExistence(timeout: 4))
         capture("重开后项目详情", in: app)
+    }
+
+    /// 用同一批数据库记录重开两次，验证散落位置改变并留存两张首页图。
+    func testColdStartScreenshots() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_STORE"] = UUID().uuidString
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_SAMPLE"] = "1"
+        app.launchArguments += ["-driftEnabled", "YES"]
+        let labels = ["未归类念头，留一点空白", "未归类念头，下楼买一束花", "未归类念头，给朋友回一封信",
+                      "未归类念头，找个下午去看海", "未归类念头，记下今天那家好喝的咖啡店",
+                      "项目，书房，3 个念头", "项目，周末，1 个念头"]
+
+        var screenshots: [[CGRect]] = []
+        // 画布可按需要加高。走查图取完整显示所有示例节点的两次冷启动。
+        for _ in 0..<6 {
+            app.launch()
+            if let frames = visibleFrames(of: labels, in: app) {
+                let different = screenshots.first.map { first in
+                    zip(first, frames).filter { before, after in
+                        hypot(before.midX - after.midX, before.midY - after.midY) > 28
+                    }.count >= 3
+                } ?? true
+                if different {
+                    capture(screenshots.isEmpty ? "冷启动首页一" : "冷启动首页二", in: app)
+                    screenshots.append(frames)
+                    if screenshots.count == 2 { break }
+                }
+            }
+            app.terminate()
+            XCTAssertTrue(app.wait(for: .notRunning, timeout: 5))
+        }
+        XCTAssertEqual(screenshots.count, 2)
+
+        let idea = app.buttons[labels[0]]
+        let project = app.buttons[labels[5]]
+        let initialIdea = idea.frame
+        let initialProject = project.frame
+        let moving = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let i = idea.frame
+            let p = project.frame
+            return hypot(i.midX - initialIdea.midX, i.midY - initialIdea.midY) > 0.5
+                && hypot(p.midX - initialProject.midX, p.midY - initialProject.midY) > 0.5
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [moving], timeout: 14), .completed, "念头和项目都应持续缓慢漂移")
+    }
+
+    /// 真实触摸松开后保留两句草稿，用户确认才生成念头。
+    func testHoldVoiceAndReviewBeforeSaving() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_STORE"] = UUID().uuidString
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_VOICE"] = "1"
+        app.launch()
+        let mic = app.buttons["capture-voice"]
+        XCTAssertTrue(mic.waitForExistence(timeout: 6))
+        mic.press(forDuration: 1.1)
+
+        let editor = app.textViews["voice-edit-text"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 6))
+        XCTAssertEqual(editor.value as? String, "今天去超市\n回来买杯咖啡")
+        let idea = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "未归类念头，今天去超市")).firstMatch
+        XCTAssertFalse(idea.exists)
+        app.buttons["voice-save"].tap()
+        XCTAssertTrue(idea.waitForExistence(timeout: 5))
+        XCTAssertTrue(idea.label.contains("回来买杯咖啡"))
+    }
+
+    /// 获取首屏上的真实控件位置，便于区分慢漂移和冷启动重排。
+    private func visibleFrames(of labels: [String], in app: XCUIApplication) -> [CGRect]? {
+        let nodes = app.buttons.matching(NSPredicate(format: "label IN %@", labels))
+        XCTAssertTrue(nodes.firstMatch.waitForExistence(timeout: 7))
+        let viewport = app.scrollViews["idea-canvas"].frame
+        var frames: [CGRect] = []
+        for label in labels {
+            let node = app.buttons[label]
+            guard node.exists, node.isHittable else { return nil }
+            let frame = node.frame
+            let minHeight: CGFloat = label.hasPrefix("项目，") ? 90 : 46
+            guard frame.height >= minHeight, viewport.insetBy(dx: 0, dy: 2).contains(frame) else { return nil }
+            frames.append(frame)
+        }
+        return frames
     }
 
     private func capture(_ name: String, in app: XCUIApplication) {

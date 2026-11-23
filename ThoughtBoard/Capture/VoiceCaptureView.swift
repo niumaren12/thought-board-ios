@@ -5,26 +5,16 @@ import UIKit
 
 @MainActor
 struct VoiceCaptureView: View {
-    private let onSave: (String, UUID, UUID?) throws -> Void
-    private let onUseText: (String, UUID?) -> Void
-    private let onClose: () -> Void
+    let capture: VoiceCaptureState
+    let onSave: (String, UUID, UUID?) throws -> Void
+    let onClose: () -> Void
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
-    @State private var capture: VoiceCaptureState
     @State private var askToDiscard = false
     @State private var followsTranscript = true
-
-    init(projectID: UUID?, isAlreadySaved: @escaping (UUID) -> Bool = { _ in false },
-         onSave: @escaping (String, UUID, UUID?) throws -> Void,
-         onUseText: @escaping (String, UUID?) -> Void, onClose: @escaping () -> Void) {
-        _capture = State(initialValue: VoiceCaptureState(projectID: projectID, isAlreadySaved: isAlreadySaved))
-        self.onSave = onSave
-        self.onUseText = onUseText
-        self.onClose = onClose
-    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -45,13 +35,10 @@ struct VoiceCaptureView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { controls }
         .background(Cosmos.canvas.ignoresSafeArea())
-        .task { await capture.open() }
-        .onChange(of: scenePhase) { _, phase in
+        .contentShape(Rectangle())
+        .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active { capture.sceneActive() }
             else { capture.sceneInactive(background: phase == .background) }
-        }
-        .onChange(of: capture.phase) { _, phase in
-            if phase == .ready { save() }
         }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
             .receive(on: RunLoop.main)) { note in
@@ -67,14 +54,12 @@ struct VoiceCaptureView: View {
             capture.interrupted()
         }
         .onDisappear { capture.leave() }
-        .interactiveDismissDisabled()
         .alert("放弃这段文字？", isPresented: $askToDiscard) {
             Button("继续编辑", role: .cancel) {}
             Button("放弃", role: .destructive) {
                 if capture.discard() { onClose() }
             }
         }
-        .accessibilityIdentifier("voice-capture")
     }
 
     private var secondary: Color { contrast == .increased ? Cosmos.accessibleInk : Cosmos.secondary }
@@ -215,9 +200,9 @@ struct VoiceCaptureView: View {
             }
         }
         if capture.phase == .draftUnavailable {
-            slimAction("再试一次") { Task { await capture.open() } }
+            slimAction("再试一次") { capture.open() }
         } else if capture.canSwitchToText {
-            slimAction("改用文字") { useText() }
+            slimAction("改用文字") { capture.useEditableText() }
         }
     }
 
@@ -231,11 +216,11 @@ struct VoiceCaptureView: View {
 
     private var statusText: String {
         switch capture.phase {
-        case .idle, .preparing: return "正在准备…"
+        case .idle: return "按住麦克风说话。"
+        case .preparing: return "正在准备…"
         case .requestingPermission: return "正在等待语音权限…"
-        case .recording: return capture.usingLocalRecognition ? "正在聆听 · 本机转写" : "正在聆听"
-        case .paused: return "已暂停"
-        case .finalizing, .ready: return "正在收好…"
+        case .recording: return "正在聆听 · 本机转写"
+        case .finalizing: return "正在收好…"
         case .editing: return "校对后保存这个念头。"
         default: return ""
         }
@@ -244,22 +229,11 @@ struct VoiceCaptureView: View {
     private var controls: some View {
         HStack(spacing: 12) {
             RoundControl(icon: "xmark", label: "取消语音快记", size: 58) { requestClose() }
-                .disabled(capture.phase == .finalizing || capture.phase == .ready)
                 .accessibilityIdentifier("voice-cancel")
-            if capture.phase == .recording {
-                centerButton("继续说，我在听", label: "暂停录音") { capture.pause() }
-            } else if capture.canRetryAudio {
-                let needsPermission = capture.phase == .denied
-                centerButton(needsPermission ? "再试语音" : "继续说", label: needsPermission ? "重试语音权限" : "继续录音") {
-                    Task { await capture.resume() }
-                }
-            } else {
-                Text(centerText)
-                    .font(CosmosType.font(14))
-                    .foregroundStyle(secondary)
-                    .frame(maxWidth: .infinity, minHeight: 56)
+            holdControl
+            RoundControl(icon: "checkmark", label: "保存念头", filled: true, size: 58) {
+                if capture.confirmSave(onSave) { onClose() }
             }
-            RoundControl(icon: "checkmark", label: "保存念头", filled: true, size: 58) { capture.confirm() }
                 .disabled(!capture.canSave)
                 .opacity(capture.canSave ? 1 : 0.48)
                 .accessibilityIdentifier("voice-save")
@@ -271,56 +245,41 @@ struct VoiceCaptureView: View {
 
     private var centerText: String {
         switch capture.phase {
-        case .idle, .preparing, .requestingPermission: return "正在准备…"
-        case .finalizing, .ready: return "正在收好…"
+        case .idle, .editing, .denied, .unavailable: return "按住说话"
+        case .recording, .preparing, .requestingPermission:
+            return capture.accessibilityRecording ? "结束录音" : "松手结束"
         default: return ""
         }
     }
 
-    private func centerButton(_ title: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
+    /// 保持控件身份稳定，录音、校对切换时仍能接收原触点的松手。
+    private var holdControl: some View {
+        let enabled = capture.canBeginPress || [.recording, .preparing, .requestingPermission].contains(capture.phase)
+        return Text(centerText)
                 .font(CosmosType.font(14))
-                .foregroundStyle(Cosmos.ink)
+                .foregroundStyle(enabled ? Cosmos.ink : secondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 8)
                 .frame(maxWidth: .infinity, minHeight: 56)
-                .background(Cosmos.surface, in: Capsule())
-                .overlay(Capsule().strokeBorder(Cosmos.line))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-        .accessibilityIdentifier("voice-pause-resume")
+                .background(enabled ? Cosmos.surface : Color.clear, in: Capsule())
+                .overlay { if enabled { Capsule().strokeBorder(Cosmos.line) } }
+                .accessibilityHidden(true)
+                .overlay {
+                    VoicePressControl(label: centerText,
+                                      hint: capture.canBeginPress ? "双击可开始录音" : nil,
+                                      identifier: "voice-hold", enabled: enabled, onPress: capture.press)
+                        .accessibilityHidden(!enabled)
+                }
     }
 
+    /// 先保留当前文字，再由用户确认是否清除本机草稿。
     private func requestClose() {
-        capture.pause()
+        capture.interrupted()
         if capture.hasText {
             askToDiscard = true
         } else {
             capture.leave()
             onClose()
-        }
-    }
-
-    private func useText() {
-        if capture.hasText || !capture.draft.text.isEmpty {
-            capture.useEditableText()
-        } else {
-            capture.leave()
-            onUseText(capture.draft.text, capture.draft.projectID)
-            onClose()
-        }
-    }
-
-    private func save() {
-        guard capture.hasText else { return }
-        do {
-            try onSave(capture.draft.text, capture.draft.id, capture.draft.projectID)
-            capture.saved()
-            onClose()
-        } catch {
-            capture.saveFailed()
         }
     }
 

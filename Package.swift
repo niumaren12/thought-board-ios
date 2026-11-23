@@ -6,8 +6,10 @@ let package = Package(
     platforms: [.macOS(.v14), .iOS(.v17)],
     targets: [
         .target(name: "ThoughtBoard", path: "ThoughtBoard",
-                exclude: ["Capture", "UI", "Resources", "ThoughtBoardApp.swift", "Canvas/CanvasBoard.swift"],
-                sources: ["Canvas/CanvasLayoutEngine.swift", "Data"]),
+                exclude: ["Capture/SpeechCaptureService.swift", "Capture/VoiceCaptureView.swift", "UI", "Resources",
+                          "ThoughtBoardApp.swift", "Canvas/CanvasBoard.swift"],
+                sources: ["Canvas/CanvasLayoutEngine.swift", "Capture/SpeechTranscript.swift",
+                          "Capture/VoiceCaptureState.swift", "Data"]),
         .testTarget(name: "ThoughtBoardTests", dependencies: ["ThoughtBoard"], path: "ThoughtBoardTests")
     ]
 )

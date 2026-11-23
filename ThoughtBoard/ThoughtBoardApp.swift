@@ -50,10 +50,66 @@ struct ThoughtBoardApp: App {
     private func openStore() {
         do {
             let container = try BoardRepository.makeContainer(storeURL: testStoreURL)
-            repository = try BoardRepository(container: container)
+            let opened = try BoardRepository(container: container)
+            #if DEBUG && targetEnvironment(simulator)
+            if testStoreURL != nil,
+               ProcessInfo.processInfo.environment["THOUGHT_BOARD_UI_TEST_SAMPLE"] == "1",
+               opened.ideas.isEmpty, opened.projects.isEmpty {
+                try loadScreenshotSample(into: opened)
+            }
+            #endif
+            repository = opened
             failed = false
         } catch {
             failed = true
         }
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    /// 视觉验收使用独立的示例数据，冷启动时读取上一次写入的同一批记录。
+    private func loadScreenshotSample(into store: BoardRepository) throws {
+        let study = try store.createProject(name: "书房", colorToken: "terracotta")
+        let weekend = try store.createProject(name: "周末", colorToken: "sand")
+        for text in ["留一点空白", "下楼买一束花", "给朋友回一封信", "找个下午去看海", "记下今天那家好喝的咖啡店"] {
+            try store.createIdea(text: text, source: .typed)
+        }
+        for text in ["量一下书桌尺寸", "比较几家装修报价", "想要一盏暖一点的落地灯"] {
+            try store.createIdea(text: text, source: .typed, projectID: study.id)
+        }
+        try store.createIdea(text: "去看展", source: .typed, projectID: weekend.id)
+    }
+    #endif
 }
+
+#if DEBUG && targetEnvironment(simulator)
+/// 用确定的回调走完真实按压与松手界面，无需在模拟器读取麦克风。
+@MainActor
+final class UITestSpeechCapture: SpeechCaptureService {
+    let needsPermission = false
+    private var receive: (@MainActor @Sendable (SpeechCaptureEvent) -> Void)?
+    private var samples: Task<Void, Never>?
+
+    func requestAccess() async -> SpeechCaptureAccess { .granted }
+
+    func start(receive: @escaping @MainActor @Sendable (SpeechCaptureEvent) -> Void) {
+        self.receive = receive
+        samples = Task {
+            try? await Task.sleep(for: .milliseconds(80))
+            guard !Task.isCancelled else { return }
+            receive(.transcript(.init(text: "今天去超市")))
+            try? await Task.sleep(for: .milliseconds(160))
+            guard !Task.isCancelled else { return }
+            receive(.segmentEnded)
+            receive(.transcript(.init(text: "回来买杯咖啡")))
+        }
+    }
+
+    func finishInput() { receive?(.finished) }
+
+    func cancel() {
+        samples?.cancel()
+        samples = nil
+        receive = nil
+    }
+}
+#endif

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct IdeaEditSheet: View {
     let idea: IdeaRecord
@@ -12,6 +13,7 @@ struct IdeaEditSheet: View {
     @State private var confirmClosing = false
     @State private var feedback: String?
     @State private var showingProjects = false
+    @State private var copiedText: String?
     @FocusState private var keyboard: Bool
 
     init(idea: IdeaRecord, projects: [ProjectRecord], onSave: @escaping (String, UUID?) throws -> Void,
@@ -70,6 +72,15 @@ struct IdeaEditSheet: View {
                 }
                 if let feedback { Text(feedback).font(CosmosType.font(13)).foregroundStyle(Cosmos.danger) }
                 if blank { Text("写一点内容再保存").font(CosmosType.font(12)).foregroundStyle(Cosmos.secondary) }
+                Button {
+                    UIPasteboard.general.string = text
+                    copiedText = text
+                } label: {
+                    let copied = copiedText == text
+                    Label(copied ? "已复制念头" : "复制念头", systemImage: copied ? "checkmark" : "doc.on.doc")
+                        .font(CosmosType.font(14)).foregroundStyle(Cosmos.accessibleInk).frame(minHeight: 44)
+                }.buttonStyle(.plain).disabled(blank)
+                    .accessibilityIdentifier("copy-idea")
                 Button {
                     do { try onDelete() } catch { feedback = error.localizedDescription }
                 } label: {
@@ -332,7 +343,7 @@ struct AboutSheet: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack {
-                    Text("想法看板").font(CosmosType.font(22, medium: true))
+                    Text("小念头").font(CosmosType.font(22, medium: true))
                     Spacer()
                     RoundControl(icon: "xmark", label: "关闭", action: onClose)
                 }

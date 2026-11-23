@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 struct CanvasNode: Identifiable, Equatable, Sendable {
     let id: UUID
@@ -19,47 +20,46 @@ struct CanvasBoard: View {
     var onChooseProject: (CanvasNode) -> Void
     var onDrop: (UUID, UUID) -> Bool
 
-    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var placement = CanvasPlacement(frames: [:], height: 0)
     @State private var previousSeed: UInt64?
     @State private var jump: CanvasJump?
-    @State private var measurements: [UUID: BubbleMeasurement] = [:]
     @State private var drag: ActiveDrag?
-    @GestureState private var activeGestureID: UUID?
     @State private var feedback: DropFeedback?
     @State private var flight: DropFlight?
     @State private var flightArrived = false
     @State private var focusedProject: UUID?
     @State private var scrollY: CGFloat = 0
+    @State private var rawScrollY: CGFloat = 0
     @State private var settledScrollY: CGFloat = 0
     @State private var scrolling = false
     @State private var scrollPause: Task<Void, Never>?
     @State private var hoverDelay: Task<Void, Never>?
     @State private var activeOffset: TimeInterval = 0
-    @State private var resumedAt: Date?
-    @ScaledMetric(relativeTo: .body) private var regularHeight: CGFloat = 56
-    @ScaledMetric(relativeTo: .body) private var planetDiameter: CGFloat = 102
-    @ScaledMetric(relativeTo: .body) private var horizontalTextSpace: CGFloat = 22
+    @State private var resumedAt: TimeInterval?
     @ScaledMetric(relativeTo: .body) private var measuredPointSize: CGFloat = 14
 
+    private var textScale: CGFloat { max(1, measuredPointSize / 14) }
+
+    private var motionEnabled: Bool { driftEnabled && !reduceMotion && !voiceOver }
+
     private var paused: Bool {
-        suspended || scrolling || drag != nil || reduceMotion || voiceOver || !driftEnabled || nodes.isEmpty
+        suspended || scrolling || drag != nil || !motionEnabled || nodes.isEmpty
     }
 
     var body: some View {
         GeometryReader { proxy in
             let viewport = Self.geometry(for: proxy)
             let geometry = viewport.translatedIntoContent(scrollY: settledScrollY)
+            let bubbleSizes = Dictionary(uniqueKeysWithValues: nodes.filter { !$0.isProject }.map {
+                ($0.id, IdeaBubbleSize(id: $0.id, seed: seed))
+            })
+            let motions = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, CanvasMotion(id: $0.id, seed: seed)) })
             let request = LayoutRequest(
-                items: nodes.map { MeasuredNode(id: $0.id, preview: $0.isProject ? "" : preview($0.text), isProject: $0.isProject) },
-                geometry: geometry, seed: seed, metrics: MeasurementMetrics(
-                    regularHeight: regularHeight, planetDiameter: planetDiameter,
-                    textPadding: horizontalTextSpace, fontSize: measuredPointSize,
-                    accessibilitySize: typeSize.isAccessibilitySize
-                )
+                items: nodes.map { item(for: $0.id, bubble: bubbleSizes[$0.id], geometry: geometry) },
+                geometry: geometry, seed: seed
             )
             ScrollViewReader { reader in
                 ScrollView {
@@ -75,8 +75,8 @@ struct CanvasBoard: View {
                             }
                             .allowsHitTesting(false).accessibilityHidden(true)
                         }
-                        TimelineView(.animation(minimumInterval: 1 / 30, paused: paused)) { context in
-                            layer(at: context.date, geometry: geometry)
+                        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: paused)) { _ in
+                            layer(geometry: viewport, bubbles: bubbleSizes, motions: motions)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     }
@@ -92,23 +92,16 @@ struct CanvasBoard: View {
                 }
             }
             .coordinateSpace(name: "cosmos-scroll")
-            .coordinateSpace(name: "cosmos-canvas-viewport")
             .scrollIndicators(.hidden)
-            .scrollDisabled(drag != nil)
             .background(alignment: .topLeading) { Color.clear.allowsHitTesting(false) }
             .task(id: request) { await arrange(request) }
+            .task(id: feedback?.id) { await expireFeedback() }
             .onChange(of: viewport) { _, _ in cancelDrag() }
             .onAppear { updateClock(pausing: paused) }
             .onChange(of: suspended) { _, suspended in
                 if suspended { cancelDrag() }
             }
-            .onChange(of: activeGestureID) { old, current in
-                guard let old, current == nil else { return }
-                Task { @MainActor in
-                    await Task.yield()
-                    if activeGestureID == nil && drag?.id == old { cancelDrag() }
-                }
-            }
+            .onChange(of: seed) { _, _ in cancelDrag() }
             .onChange(of: paused, initial: true) { _, value in updateClock(pausing: value) }
             .onPreferenceChange(CanvasScrollOffset.self, perform: observeScroll)
             .onDisappear {
@@ -133,7 +126,7 @@ struct CanvasBoard: View {
             exclusions = exclusions.map { $0.intersection(bounds) }.filter { !$0.isEmpty && !$0.isNull }
         }
         return CanvasGeometry(size: proxy.size, exclusions: exclusions,
-                              top: insets.top + 12, bottom: insets.bottom + 12,
+                              top: insets.top + 16, bottom: insets.bottom + 16,
                               leading: insets.leading + 22, trailing: insets.trailing + 22)
     }
 
@@ -144,7 +137,7 @@ struct CanvasBoard: View {
                 .padding(.horizontal, 24)
                 .frame(minHeight: 100)
                 .background(Cosmos.surface, in: Ellipse())
-            Text("写下第一个念头\n或点右下角开始说")
+            Text("写下第一个念头\n或按住右下角说话")
                 .font(CosmosType.font(13))
                 .foregroundStyle(contrast == .increased ? Cosmos.accessibleInk : Cosmos.secondary)
                 .multilineTextAlignment(.center)
@@ -155,49 +148,23 @@ struct CanvasBoard: View {
         .padding(.horizontal, 22)
     }
 
-    /// 只缓存可见预览所需的尺寸，长正文继续保存在数据层。
-    private func measure(_ request: LayoutRequest) -> [CanvasItem] {
-        var updated: [UUID: BubbleMeasurement] = [:]
-        let insetWidth = max(44, request.geometry.size.width - 56)
-        let metrics = request.metrics
-        let font = UIFont(name: CosmosType.regular, size: metrics.fontSize)
-            ?? UIFont.systemFont(ofSize: metrics.fontSize)
-        for node in request.items {
-            let key = BubbleMeasureKey(node: node, availableWidth: insetWidth, metrics: metrics)
-            if let existing = measurements[node.id], existing.key == key {
-                updated[node.id] = existing
-                continue
-            }
-            let size: CGSize
-            if node.isProject {
-                let diameter = min(insetWidth, metrics.planetDiameter)
-                size = CGSize(width: diameter, height: diameter)
-            } else {
-                let maximumWidth = min(insetWidth, metrics.accessibilitySize ? 248 : 174)
-                let text = node.preview as NSString
-                let textWidth = text.size(withAttributes: [.font: font]).width
-                let width = min(maximumWidth, max(81, ceil(textWidth) + metrics.textPadding * 2))
-                let box = text.boundingRect(
-                    with: CGSize(width: max(1, width - metrics.textPadding * 2), height: font.lineHeight * 2),
-                    options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font], context: nil
-                )
-                size = CGSize(width: width, height: max(metrics.regularHeight, min(ceil(box.height), font.lineHeight * 2) + 24))
-            }
-            updated[node.id] = BubbleMeasurement(key: key, size: size)
+    /// 尺寸只由档位、容器和动态字体决定，正文编辑不会触发布局计算。
+    private func item(for id: UUID, bubble: IdeaBubbleSize?, geometry: CanvasGeometry) -> CanvasItem {
+        let availableWidth = max(1, geometry.usableBounds(height: geometry.size.height).width - CanvasLayoutEngine.drift * 2)
+        guard let bubble else {
+            let diameter = min(102 * textScale, availableWidth)
+            return CanvasItem(id: id, size: CGSize(width: diameter, height: diameter))
         }
-        measurements = updated
-        return request.items.compactMap { node in
-            updated[node.id].map { CanvasItem(id: node.id, size: $0.size) }
-        }
+        let width = min(bubble.bounds.width * textScale, availableWidth)
+        let height = width < bubble.bounds.width * textScale
+            ? max(bubble.bounds.height, 64) * textScale : bubble.bounds.height * textScale
+        return CanvasItem(id: id, size: CGSize(width: width, height: height))
     }
 
-    private func preview(_ text: String) -> String {
-        let head = text.prefix(181)
-        return head.count > 180 ? String(head.prefix(180)) + "…" : String(head)
-    }
-
-    private func layer(at date: Date, geometry: CanvasGeometry) -> some View {
-        let seconds = activeOffset + (resumedAt.map { max(0, date.timeIntervalSince($0)) } ?? 0)
+    /// 时间轴只更新当前视口附近的节点，并保留屏幕阅读器的完整顺序。
+    private func layer(geometry: CanvasGeometry, bubbles: [UUID: IdeaBubbleSize],
+                       motions: [UUID: CanvasMotion]) -> some View {
+        let seconds = activeTime
         return ZStack(alignment: .topLeading) {
             GeometryReader { reader in
                 Color.clear.preference(key: CanvasScrollOffset.self,
@@ -207,14 +174,19 @@ struct CanvasBoard: View {
                 if let frame = placement.frames[node.id],
                    voiceOver || drag?.id == node.id || frame.maxY >= scrollY - 100 &&
                     frame.minY <= scrollY + geometry.size.height + 100 {
-                    let point = driftPoint(for: node.id, frame: frame, seconds: seconds)
+                    let point = driftPoint(frame: frame, motion: motions[node.id], seconds: seconds)
                     let dragged = drag?.id == node.id
-                    nodeView(node, frame: frame)
+                    nodeView(node, frame: frame, bubble: bubbles[node.id])
+                        .overlay {
+                            CanvasTouchTarget { event in
+                                handleTouch(event, on: node, geometry: geometry, motions: motions)
+                            }
+                            .accessibilityHidden(true)
+                        }
+                        .scaleEffect(dragged && !reduceMotion ? 1.025 : 1)
                         .position(dragged ? drag?.position ?? point : point)
                         .zIndex(dragged ? 3 : (focusedProject == node.id ? 1 : 0))
                         .opacity(dragged ? 0.92 : 1)
-                        .onTapGesture { if drag == nil { onOpen(node) } }
-                        .simultaneousGesture(dragGesture(for: node, origin: point, geometry: geometry))
                         .accessibilityElement(children: .ignore)
                         .accessibilityAddTraits(.isButton)
                         .accessibilityLabel(node.isProject ? "项目，\(node.text)，\(node.count) 个念头" : "未归类念头，\(node.text)")
@@ -223,7 +195,7 @@ struct CanvasBoard: View {
                 }
             }
             if let flight {
-                nodeView(flight.node, frame: flight.frame)
+                nodeView(flight.node, frame: flight.frame, bubble: flight.bubble)
                     .scaleEffect(flightArrived && !reduceMotion ? 0.7 : 1)
                     .position(flightArrived && !reduceMotion ? flight.destination : flight.origin)
                     .opacity(flightArrived ? 0 : 0.95)
@@ -239,11 +211,11 @@ struct CanvasBoard: View {
                     }
             }
         }
-        .coordinateSpace(name: "cosmos-nodes")
     }
 
+    /// 画布只显示预览，打开编辑和辅助功能时仍使用完整正文。
     @ViewBuilder
-    private func nodeView(_ node: CanvasNode, frame: CGRect) -> some View {
+    private func nodeView(_ node: CanvasNode, frame: CGRect, bubble: IdeaBubbleSize?) -> some View {
         if let color = node.color {
             ZStack(alignment: .topTrailing) {
                 VStack(spacing: 5) {
@@ -265,82 +237,96 @@ struct CanvasBoard: View {
                     }
                 }
                 .scaleEffect(focusedProject == node.id && !reduceMotion ? 1.025 : 1)
-                if let feedback, feedback.projectID == node.id {
+                if let feedback, feedback.projectID == node.id, feedback.remaining > 0 {
                     PlusOne(reduceMotion: reduceMotion)
                         .id(feedback.id)
                         .offset(x: 6, y: -8)
                         .accessibilityHidden(true)
                 }
             }
-        } else {
-            Text(preview(node.text))
+        } else if let bubble {
+            let narrow = frame.width < bubble.bounds.width * textScale
+            Text(bubble.preview(node.text))
                 .font(CosmosType.font(14))
                 .foregroundStyle(Cosmos.ink)
-                .lineLimit(2)
+                .lineLimit(narrow ? 2 : bubble.lines)
                 .multilineTextAlignment(.center)
                 .lineSpacing(2)
-                .padding(.horizontal, min(horizontalTextSpace, max(6, frame.width / 5)))
+                .truncationMode(.tail)
+                .padding(.horizontal, min(18 * textScale, max(6, frame.width / 5)))
                 .frame(width: frame.width, height: frame.height)
                 .background(Cosmos.surface, in: Ellipse())
                 .overlay(Ellipse().strokeBorder(Cosmos.ink.opacity(0.08)))
                 .contentShape(Ellipse())
-                .scaleEffect(drag?.id == node.id && !reduceMotion ? 1.025 : 1)
         }
     }
 
-    private func driftPoint(for id: UUID, frame: CGRect, seconds: TimeInterval) -> CGPoint {
-        guard driftEnabled, !reduceMotion, !voiceOver else { return CGPoint(x: frame.midX, y: frame.midY) }
-        let bytes = id.uuid
-        let phaseX = Double(bytes.0) / 255 * 2 * .pi
-        let phaseY = Double(bytes.1) / 255 * 2 * .pi
-        let cycleX = 52 + Double(bytes.2 % 35)
-        let cycleY = 60 + Double(bytes.3 % 41)
-        let x = (2 + Double(bytes.4 % 4)) * sin(seconds * 2 * .pi / cycleX + phaseX)
-        let y = (3 + Double(bytes.5 % 4)) * sin(seconds * 2 * .pi / cycleY + phaseY)
-        return CGPoint(x: frame.midX + x, y: frame.midY + y)
+    /// 以系统单调时钟累计前台时长，暂停期间保留同一相位。
+    private var activeTime: TimeInterval {
+        activeOffset + (resumedAt.map { max(0, ProcessInfo.processInfo.systemUptime - $0) } ?? 0)
+    }
+
+    /// 按同一活跃时间计算显示位置和命中位置。
+    private func driftPoint(frame: CGRect, motion: CanvasMotion?, seconds: TimeInterval) -> CGPoint {
+        let offset = motionEnabled ? motion?.offset(at: seconds) ?? .zero : .zero
+        return CGPoint(x: frame.midX + offset.x, y: frame.midY + offset.y)
     }
 
     private func updateClock(pausing: Bool) {
         if pausing {
-            if let resumedAt { activeOffset += Date().timeIntervalSince(resumedAt) }
+            activeOffset = activeTime
             resumedAt = nil
         } else if resumedAt == nil {
-            resumedAt = Date()
+            resumedAt = ProcessInfo.processInfo.systemUptime
         }
     }
 
     /// 从独立计算任务回收新布局，丢弃窗口再次变化后的过期结果。
     private func arrange(_ request: LayoutRequest) async {
         guard request.geometry.size.width > 70, request.geometry.size.height > 0 else { return }
-        let previous = placement
-        let items = measure(request)
         let firstLayout = previousSeed != request.seed
-        let startY = scrollY
-        let calculation = Task.detached(priority: .userInitiated) {
-            if firstLayout {
-                return CanvasLayoutEngine.scatter(items, geometry: request.geometry, seed: request.seed)
+        while !Task.isCancelled {
+            let previous = placement
+            let startY = scrollY
+            let calculation = Task.detached(priority: .userInitiated) {
+                if firstLayout {
+                    return CanvasLayoutEngine.scatter(request.items, geometry: request.geometry, seed: request.seed)
+                }
+                return CanvasLayoutEngine.reflow(request.items, geometry: request.geometry, previous: previous,
+                                                 preferredY: startY, seed: request.seed)
             }
-            return CanvasLayoutEngine.reflow(items, geometry: request.geometry, previous: previous, preferredY: startY)
-        }
-        let result = await withTaskCancellationHandler {
-            await calculation.value
-        } onCancel: {
-            calculation.cancel()
-        }
-        guard !Task.isCancelled else { return }
-        placement = result
-        previousSeed = request.seed
-        if !firstLayout, !previous.frames.isEmpty,
-           let added = items.first(where: { previous.frames[$0.id] == nil }),
-           let frame = result.frames[added.id], frame.maxY > startY + request.geometry.size.height {
-            jump = CanvasJump(y: frame.midY)
+            let result = await withTaskCancellationHandler {
+                await calculation.value
+            } onCancel: {
+                calculation.cancel()
+            }
+            guard !Task.isCancelled else { return }
+            // 计算期间若完成了一次手动移动，新节点仍需按更新后的布局寻找空位。
+            if !firstLayout, placement != previous { continue }
+            placement = result
+            previousSeed = request.seed
+            if !firstLayout, !previous.frames.isEmpty,
+               let added = request.items.first(where: { previous.frames[$0.id] == nil }),
+               let frame = result.frames[added.id], frame.maxY > startY + request.geometry.size.height {
+                jump = CanvasJump(y: frame.midY)
+            }
+            return
         }
     }
 
+    /// 动画结束后释放这次反馈，节点滚出视口再出现时不重播。
+    private func expireFeedback() async {
+        guard let current = feedback else { return }
+        try? await Task.sleep(for: .seconds(current.remaining))
+        if !Task.isCancelled, feedback?.id == current.id { feedback = nil }
+    }
+
+    /// 顶部回弹也属于滚动活动，记录原始位移，避免界面在回弹时继续漂浮。
     private func observeScroll(_ offset: CGFloat) {
-        let current = max(0, offset)
-        guard abs(current - scrollY) > 0.5 else { return }
-        scrollY = current
+        guard abs(offset - rawScrollY) > 0.5 else { return }
+        rawScrollY = offset
+        scrollY = max(0, offset)
+        if !scrolling { updateClock(pausing: true) }
         scrolling = true
         scrollPause?.cancel()
         scrollPause = Task { @MainActor in
@@ -352,69 +338,76 @@ struct CanvasBoard: View {
         }
     }
 
-    private func dragGesture(for node: CanvasNode, origin: CGPoint, geometry: CanvasGeometry) -> some Gesture {
-        LongPressGesture(minimumDuration: 0.18)
-            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("cosmos-nodes")))
-            .updating($activeGestureID) { value, trackedID, _ in
-                if case .second(true, _) = value { trackedID = node.id }
+    /// 节点接触后的轻微位移开始拖动，原地抬手打开详情。
+    private func handleTouch(_ event: CanvasTouchEvent, on node: CanvasNode, geometry: CanvasGeometry,
+                             motions: [UUID: CanvasMotion]) {
+        switch event {
+        case .tap:
+            if drag == nil { onOpen(node) }
+        case .began(let translation):
+            guard drag == nil, let frame = placement.frames[node.id] else { return }
+            updateClock(pausing: true)
+            let origin = driftPoint(frame: frame, motion: motions[node.id], seconds: activeTime)
+            drag = ActiveDrag(id: node.id, origin: origin, scrollY: rawScrollY, position: origin)
+            moveDrag(node, by: translation, motions: motions)
+        case .moved(let translation):
+            moveDrag(node, by: translation, motions: motions)
+        case .ended(let translation):
+            guard let active = drag, active.id == node.id else { return }
+            defer { cancelDrag() }
+            let finalPoint = active.translated(by: translation, scrollY: rawScrollY)
+            let frames = projectFrames(motions: motions)
+            let actualTarget = CanvasLayoutEngine.target(at: finalPoint,
+                projects: nodes.filter(\.isProject).map(\.id), frames: frames, current: active.candidate)
+            if !node.isProject, let projectID = active.candidate, actualTarget == projectID,
+               ProcessInfo.processInfo.systemUptime - active.entered >= 0.08,
+               let target = frames[projectID], let frame = placement.frames[node.id] {
+                if onDrop(node.id, projectID) {
+                    feedback = DropFeedback(projectID: projectID)
+                    flight = DropFlight(node: node, frame: frame, origin: finalPoint,
+                                        destination: CGPoint(x: target.midX, y: target.midY),
+                                        bubble: IdeaBubbleSize(id: node.id, seed: seed))
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                }
+                return
             }
-            .onChanged { value in
-                guard case .second(true, let movement) = value else { return }
-                if drag == nil {
-                    drag = ActiveDrag(id: node.id, origin: origin, position: origin)
-                }
-                guard var active = drag, active.id == node.id else { return }
-                if let movement {
-                    active.position = CGPoint(x: active.origin.x + movement.translation.width,
-                                              y: active.origin.y + movement.translation.height)
-                }
-                if !node.isProject {
-                    let frames = projectFrames()
-                    let candidate = CanvasLayoutEngine.target(at: active.position,
-                        projects: nodes.filter(\.isProject).map(\.id), frames: frames, current: active.candidate)
-                    if candidate != active.candidate {
-                        active.candidate = candidate
-                        active.entered = Date()
-                        updateHover(candidate, dragging: node.id)
-                    }
-                }
-                drag = active
-            }
-            .onEnded { value in
-                guard let active = drag, active.id == node.id else { return }
-                defer { cancelDrag() }
-                guard case .second(true, let movement) = value, let movement else { return }
-                let finalPoint = CGPoint(x: active.origin.x + movement.translation.width,
-                                         y: active.origin.y + movement.translation.height)
-                let frames = projectFrames()
-                let actualTarget = CanvasLayoutEngine.target(at: finalPoint,
-                    projects: nodes.filter(\.isProject).map(\.id), frames: frames, current: active.candidate)
-                if !node.isProject, let projectID = active.candidate, actualTarget == projectID,
-                   Date().timeIntervalSince(active.entered) >= 0.08,
-                   let target = frames[projectID], let frame = placement.frames[node.id] {
-                    if onDrop(node.id, projectID) {
-                        feedback = DropFeedback(projectID: projectID)
-                        flight = DropFlight(node: node, frame: frame, origin: finalPoint,
-                                            destination: CGPoint(x: target.midX, y: target.midY))
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    }
-                    return
-                }
-                if let moved = CanvasLayoutEngine.move(node.id, to: finalPoint, geometry: geometry,
-                                                       placement: placement) {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
-                        placement.frames[node.id] = moved
-                    }
+            let offset = motionEnabled ? motions[node.id]?.offset(at: activeTime) ?? .zero : .zero
+            let anchor = CGPoint(x: finalPoint.x - offset.x, y: finalPoint.y - offset.y)
+            if let moved = CanvasLayoutEngine.move(node.id, to: anchor,
+                geometry: geometry.translatedIntoContent(scrollY: scrollY), placement: placement) {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                    placement.frames[node.id] = moved
                 }
             }
+        case .cancelled:
+            if drag?.id == node.id { cancelDrag() }
+        }
     }
 
-    private func projectFrames() -> [UUID: CGRect] {
-        var frames = placement.frames
-        let seconds = activeOffset + (resumedAt.map { max(0, Date().timeIntervalSince($0)) } ?? 0)
+    /// 只更新当前手势拥有的节点，用画布内容坐标统一计算下落目标。
+    private func moveDrag(_ node: CanvasNode, by translation: CGPoint, motions: [UUID: CanvasMotion]) {
+        guard var active = drag, active.id == node.id else { return }
+        active.position = active.translated(by: translation, scrollY: rawScrollY)
+        if !node.isProject {
+            let frames = projectFrames(motions: motions)
+            let candidate = CanvasLayoutEngine.target(at: active.position,
+                projects: nodes.filter(\.isProject).map(\.id), frames: frames, current: active.candidate)
+            if candidate != active.candidate {
+                active.candidate = candidate
+                active.entered = ProcessInfo.processInfo.systemUptime
+                updateHover(candidate, dragging: node.id)
+            }
+        }
+        drag = active
+    }
+
+    /// 项目命中范围跟随当前显示的圆，而非布局的静态锚点。
+    private func projectFrames(motions: [UUID: CanvasMotion]) -> [UUID: CGRect] {
+        var frames: [UUID: CGRect] = [:]
+        let seconds = activeTime
         for node in nodes where node.isProject {
-            guard let frame = frames[node.id] else { continue }
-            let point = driftPoint(for: node.id, frame: frame, seconds: seconds)
+            guard let frame = placement.frames[node.id] else { continue }
+            let point = driftPoint(frame: frame, motion: motions[node.id], seconds: seconds)
             frames[node.id] = frame.offsetBy(dx: point.x - frame.midX, dy: point.y - frame.midY)
         }
         return frames
@@ -439,35 +432,9 @@ struct CanvasBoard: View {
 }
 
 private struct LayoutRequest: Equatable, Sendable {
-    let items: [MeasuredNode]
+    let items: [CanvasItem]
     let geometry: CanvasGeometry
     let seed: UInt64
-    let metrics: MeasurementMetrics
-}
-
-private struct MeasuredNode: Equatable, Sendable {
-    let id: UUID
-    let preview: String
-    let isProject: Bool
-}
-
-private struct MeasurementMetrics: Equatable, Sendable {
-    let regularHeight: CGFloat
-    let planetDiameter: CGFloat
-    let textPadding: CGFloat
-    let fontSize: CGFloat
-    let accessibilitySize: Bool
-}
-
-private struct BubbleMeasureKey: Equatable {
-    let node: MeasuredNode
-    let availableWidth: CGFloat
-    let metrics: MeasurementMetrics
-}
-
-private struct BubbleMeasurement {
-    let key: BubbleMeasureKey
-    let size: CGSize
 }
 
 private struct CanvasJump {
@@ -478,14 +445,24 @@ private struct CanvasJump {
 private struct ActiveDrag {
     let id: UUID
     let origin: CGPoint
+    let scrollY: CGFloat
     var position: CGPoint
     var candidate: UUID?
-    var entered = Date()
+    var entered: TimeInterval = 0
+
+    /// 位移在窗口内获得，补上滚动的差值后还原为画布内容坐标。
+    func translated(by translation: CGPoint, scrollY: CGFloat) -> CGPoint {
+        CGPoint(x: origin.x + translation.x, y: origin.y + translation.y + scrollY - self.scrollY)
+    }
 }
 
 private struct DropFeedback {
     let id = UUID()
     let projectID: UUID
+    private let expiresAt = ProcessInfo.processInfo.systemUptime + 0.65
+
+    /// 即使切到详情导致视图卸载，回来后也沿用原有的到期时间。
+    var remaining: TimeInterval { max(0, expiresAt - ProcessInfo.processInfo.systemUptime) }
 }
 
 private struct DropFlight {
@@ -494,6 +471,109 @@ private struct DropFlight {
     let frame: CGRect
     let origin: CGPoint
     let destination: CGPoint
+    let bubble: IdeaBubbleSize
+}
+
+private enum CanvasTouchEvent {
+    case tap, began(CGPoint), moved(CGPoint), ended(CGPoint), cancelled
+}
+
+private struct CanvasTouchTarget: UIViewRepresentable {
+    var action: (CanvasTouchEvent) -> Void
+
+    /// 节点自己的 UIKit 命中区域兼容 iOS 17，并先于外层滚动画布识别。
+    func makeUIView(context: Context) -> HitView { HitView() }
+
+    /// 布局或动画改变节点后，手势使用本次渲染提供的最新状态。
+    func updateUIView(_ view: HitView, context: Context) { view.recognizer.action = action }
+
+    final class HitView: UIView {
+        let recognizer = NodeRecognizer()
+
+        /// 只安装节点手势，辅助功能由 SwiftUI 节点提供。
+        init() {
+            super.init(frame: .zero)
+            isAccessibilityElement = false
+            addGestureRecognizer(recognizer)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        /// 只有椭圆或正圆内接收触控，外部空白交给 ScrollView。
+        override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+            guard bounds.width > 0, bounds.height > 0 else { return false }
+            let x = (point.x - bounds.midX) / (bounds.width / 2)
+            let y = (point.y - bounds.midY) / (bounds.height / 2)
+            return x * x + y * y <= 1
+        }
+    }
+
+    final class NodeRecognizer: UIGestureRecognizer {
+        var action: ((CanvasTouchEvent) -> Void)?
+        private var origin: CGPoint?
+
+        /// 仅当触点落在节点内，父滚动手势才等待本节点放行。
+        override func shouldBeRequiredToFail(by otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let scroll = otherGestureRecognizer.view as? UIScrollView, scroll.panGestureRecognizer === otherGestureRecognizer,
+                  view?.isDescendant(of: scroll) == true else { return false }
+            return true
+        }
+
+        /// 记录稳定的窗口坐标，节点跟着手指移动时坐标原点不会随之改变。
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+            guard origin == nil, touches.count == 1, let touch = touches.first else {
+                cancelTouch()
+                return
+            }
+            origin = touch.location(in: view?.window)
+        }
+
+        /// 三点位移足以取得拖拽所有权，无需等待长按。
+        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+            guard let translation = translation(of: touches) else { return }
+            if state == .possible, hypot(translation.x, translation.y) >= 3 {
+                state = .began
+                if state == .began { action?(.began(translation)) }
+            } else if state == .began || state == .changed {
+                state = .changed
+                action?(.moved(translation))
+            }
+        }
+
+        /// 已开始拖动的手指只结算拖动，静止抬手只触发点击。
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+            guard let translation = translation(of: touches) else { cancelTouch(); return }
+            let wasDragging = state == .began || state == .changed
+            state = .ended
+            if state == .ended { action?(wasDragging ? .ended(translation) : .tap) }
+        }
+
+        /// 系统中断时清理拖动，避免打开详情或保存归类。
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { cancelTouch() }
+
+        /// 下次触控重新记录起点。
+        override func reset() {
+            super.reset()
+            origin = nil
+        }
+
+        /// 将触点换算成相对初始触点的位移。
+        private func translation(of touches: Set<UITouch>) -> CGPoint? {
+            guard let origin, let touch = touches.first else { return nil }
+            let point = touch.location(in: view?.window)
+            return CGPoint(x: point.x - origin.x, y: point.y - origin.y)
+        }
+
+        /// 已拥有的拖拽应通知画布释放，未就绪的手势直接失败。
+        private func cancelTouch() {
+            if state == .began || state == .changed {
+                state = .cancelled
+                action?(.cancelled)
+            } else {
+                state = .failed
+            }
+        }
+    }
 }
 
 private struct CanvasScrollOffset: PreferenceKey {

@@ -1,0 +1,131 @@
+import Foundation
+
+struct SpeechTranscriptUpdate: Sendable {
+    let text: String
+    var utteranceStart: TimeInterval? = nil
+    var utteranceDuration: TimeInterval? = nil
+}
+
+/// 识别器可能在同一任务内更正整句、补发完整文本，或在停顿后仅返回下一句。
+struct SpeechTranscript {
+    private(set) var stable = ""
+    private(set) var partial = ""
+    private(set) var unstableSuffixLength = 0
+    private var paused = false
+    private var firstStart: TimeInterval?
+    private var lastStart: TimeInterval?
+    private var lastDuration: TimeInterval?
+    private var combinedCurrentRange = false
+
+    var text: String { Self.join(stable, partial) }
+
+    /// 声音停顿只作为线索。后续完整结果仍可以更正当前句。
+    mutating func notePause() {
+        if !partial.isEmpty { paused = true }
+    }
+
+    /// 优先按可用的语音时间范围识别新句，再处理没有有效时间戳的部分结果。
+    mutating func update(_ update: SpeechTranscriptUpdate) {
+        let incoming = update.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !incoming.isEmpty else { return }
+        let start = update.utteranceStart
+        let duration = update.utteranceDuration
+        if let start, let duration, duration > 0, let lastStart, let lastDuration {
+            let end = start + duration
+            let lastEnd = lastStart + lastDuration
+            if combinedCurrentRange && start >= lastStart - 0.12 && end <= lastEnd + 0.12
+                && (start > lastStart + 0.12 || end < lastEnd - 0.12) {
+                // 已有覆盖范围更完整的结果，迟到的子段不再覆盖它。
+                return
+            }
+            if !stable.isEmpty, let firstStart, start <= firstStart + 0.12,
+               start < lastStart - 0.12, end >= lastEnd - 0.12 {
+                // 时间范围覆盖本任务所有已知分段，完整回调可能修正早先识别的词。
+                stable = ""
+                partial = incoming
+                paused = false
+                combinedCurrentRange = true
+                self.firstStart = start
+                self.lastStart = start
+                self.lastDuration = duration
+                unstableSuffixLength = 0
+                return
+            }
+        }
+        let advances = if let start, let lastStart, let lastDuration {
+            start > lastStart + 0.15 && start >= lastStart + lastDuration - 0.12
+        } else {
+            false
+        }
+        let sameRange = if let start, let lastStart {
+            abs(start - lastStart) < 0.12
+        } else {
+            false
+        }
+
+        // 某些系统版本会在只回传单句后，再回传整个识别任务的文字。
+        let cumulative = Self.removingKnownPrefix(stable, from: incoming)
+        // 进过两次相同的独立句子时，同一时间范围内仍会收到标点校正。
+        let sameRepeatedUtterance = sameRange && Self.words(in: incoming) == Self.words(in: partial)
+        let revision = advances || sameRepeatedUtterance ? incoming : cumulative ?? incoming
+        guard !revision.isEmpty else { return }
+        let old = Self.words(in: partial)
+        let new = Self.words(in: revision)
+        let similar = Self.isRevision(of: old, by: new)
+        if !partial.isEmpty, advances || ((paused || lastDuration != nil) && !sameRange && !similar) {
+            stable = text
+            partial = ""
+            paused = false
+            combinedCurrentRange = false
+            lastStart = nil
+            lastDuration = nil
+        } else if new.count > old.count, new.starts(with: old) {
+            // 累计结果已经覆盖了停顿两边，继续使用完整的当前句。
+            paused = false
+            if start == nil { lastDuration = nil }
+        }
+
+        let unchanged = zip(partial, revision).prefix { $0.0 == $0.1 }.count
+        partial = revision
+        unstableSuffixLength = min(9, revision.count - unchanged)
+        if let start, let duration, duration > 0 {
+            if firstStart == nil { firstStart = start }
+            lastStart = start
+            lastDuration = duration
+            unstableSuffixLength = 0
+        }
+    }
+
+    /// 将独立说出的句子换行，保留用户已输入的换行。
+    static func join(_ prefix: String, _ suffix: String) -> String {
+        guard !prefix.isEmpty, !suffix.isEmpty else { return prefix + suffix }
+        return prefix + (prefix.hasSuffix("\n") || suffix.hasPrefix("\n") ? "" : "\n") + suffix
+    }
+
+    private static func words(in text: String) -> [Character] {
+        text.lowercased().filter { !$0.isWhitespace && !$0.isPunctuation }.map { $0 }
+    }
+
+    /// 识别器会修正同句中的单字。更大的改写需要连续或有同句的时间证据。
+    private static func isRevision(of old: [Character], by new: [Character]) -> Bool {
+        if old.starts(with: new) || new.starts(with: old) { return true }
+        let prefix = zip(old, new).prefix { $0.0 == $0.1 }.count
+        let suffix = zip(old.reversed(), new.reversed()).prefix { $0.0 == $0.1 }.count
+        let longer = max(old.count, new.count)
+        return longer >= 4 && prefix + suffix == longer - 1
+    }
+
+    /// 只去掉已经确认的同任务前缀；新任务或有独立时间范围的重复按实际原文保留。
+    private static func removingKnownPrefix(_ prefix: String, from text: String) -> String? {
+        let known = words(in: prefix)
+        guard !known.isEmpty, words(in: text).starts(with: known) else { return nil }
+        var remaining = known.count
+        let tail = text.drop(while: { character in
+            if character.isPunctuation || character.isWhitespace { return true }
+            guard remaining > 0 else { return false }
+            remaining -= 1
+            return true
+        })
+        return String(tail)
+    }
+}

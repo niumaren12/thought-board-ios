@@ -93,7 +93,7 @@ struct InputDock: View {
     @Binding var text: String
     var onFocus: (Bool) -> Void
     var onSend: () -> Void
-    var onSpeak: () -> Void
+    var onSpeak: (VoicePressEvent) -> Void
     @FocusState private var focused: Bool
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -116,22 +116,97 @@ struct InputDock: View {
 
             let typing = focused || !text.isEmpty
             let isBlank = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            RoundControl(icon: typing ? "arrow.up" : "mic", label: typing ? "保存文字" : "语音快记",
-                         filled: true, size: 58) {
-                if typing {
+            if typing {
+                RoundControl(icon: "arrow.up", label: "保存文字", filled: true, size: 58) {
                     guard !isBlank else { return }
                     onSend()
                     if text.isEmpty { focused = false }
-                } else { onSpeak() }
+                }
+                .disabled(isBlank)
+                .opacity(isBlank ? 0.48 : 1)
+                .accessibilityIdentifier("save-text")
+            } else {
+                Image(systemName: "mic")
+                    .font(.system(size: 21))
+                    .foregroundStyle(Cosmos.surface)
+                    .frame(width: 58, height: 58)
+                    .background(contrast == .increased ? Cosmos.accessibleAccent : Cosmos.accent, in: Circle())
+                    .accessibilityHidden(true)
+                    .overlay {
+                        VoicePressControl(label: "按住说话", hint: "双击可开始录音",
+                                          identifier: "capture-voice", onPress: onSpeak)
+                    }
             }
-            .disabled(typing && isBlank)
-            .opacity(typing && isBlank ? 0.48 : 1)
-            .accessibilityIdentifier(typing ? "save-text" : "capture-voice")
         }
         .padding(.horizontal, 22)
         .padding(.vertical, 6)
         .background(Cosmos.canvas)
         .onChange(of: focused) { _, value in onFocus(value) }
+    }
+}
+
+/// 同一 UIKit 控件持续接收触摸，手指移出按钮后松开也会结束录音。
+struct VoicePressControl: UIViewRepresentable {
+    let label: String
+    var hint: String?
+    let identifier: String
+    var enabled = true
+    let onPress: (VoicePressEvent) -> Void
+
+    func makeUIView(context: Context) -> PressButton {
+        PressButton(type: .custom)
+    }
+
+    func updateUIView(_ button: PressButton, context: Context) {
+        button.onPress = onPress
+        button.isEnabled = enabled
+        button.accessibilityLabel = label
+        button.accessibilityHint = hint
+        button.accessibilityIdentifier = identifier
+    }
+
+    final class PressButton: UIButton {
+        var onPress: ((VoicePressEvent) -> Void)?
+        private var isHoldingVoiceTouch = false
+
+        /// 按下时立即开始；直到系统交付结束或取消，持续跟踪原始触点。
+        override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+            guard !isHoldingVoiceTouch else { return false }
+            isHoldingVoiceTouch = true
+            onPress?(.began)
+            return true
+        }
+
+        override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+            super.endTracking(touch, with: event)
+            endPress(.ended)
+        }
+
+        override func cancelTracking(with event: UIEvent?) {
+            super.cancelTracking(with: event)
+            endPress(.cancelled)
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window == nil, isHoldingVoiceTouch {
+                isHoldingVoiceTouch = false
+                let handler = onPress
+                Task { @MainActor in handler?(.cancelled) }
+            }
+        }
+
+        override func accessibilityActivate() -> Bool {
+            guard isEnabled else { return false }
+            onPress?(.accessibilityActivate)
+            return true
+        }
+
+        private func endPress(_ event: VoicePressEvent) {
+            guard isHoldingVoiceTouch else { return }
+            isHoldingVoiceTouch = false
+            onPress?(event)
+        }
     }
 }
 

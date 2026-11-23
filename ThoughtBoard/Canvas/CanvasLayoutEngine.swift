@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 struct CanvasItem: Equatable, Sendable {
@@ -8,8 +9,8 @@ struct CanvasItem: Equatable, Sendable {
 struct CanvasGeometry: Equatable, Sendable {
     let size: CGSize
     var exclusions: [CGRect] = []
-    var top: CGFloat = 12
-    var bottom: CGFloat = 12
+    var top: CGFloat = 16
+    var bottom: CGFloat = 16
     var leading: CGFloat = 22
     var trailing: CGFloat = 22
 
@@ -31,6 +32,71 @@ struct CanvasGeometry: Equatable, Sendable {
 struct CanvasPlacement: Equatable, Sendable {
     var frames: [UUID: CGRect]
     var height: CGFloat
+}
+
+enum IdeaBubbleSize: Int, CaseIterable, Sendable {
+    case five = 5, eight = 8, ten = 10, fifteen = 15
+
+    /// 由会话种子和节点 ID 选形状，编辑文字时沿用原来的尺寸和字数。
+    init(id: UUID, seed: UInt64) {
+        var random = LayoutRandom(id: id, seed: seed)
+        self = Self.allCases[Int(random.next() % UInt64(Self.allCases.count))]
+    }
+
+    /// 普通字号下为汉字及尾部省略号保留空间。
+    var bounds: CGSize {
+        switch self {
+        case .five: CGSize(width: 122, height: 48)
+        case .eight: CGSize(width: 168, height: 54)
+        case .ten: CGSize(width: 134, height: 66)
+        case .fifteen: CGSize(width: 178, height: 72)
+        }
+    }
+
+    /// 普通字号下的小容量气泡用一行，较大的气泡允许折成两行。
+    var lines: Int { self == .five || self == .eight ? 1 : 2 }
+
+    /// 画布预览折叠空白。汉字与组合字符均按完整字符截取。
+    func preview(_ text: String) -> String {
+        var result = ""
+        var remaining = rawValue
+        var pendingSpace = false
+        for character in text {
+            if character.isWhitespace {
+                pendingSpace = !result.isEmpty
+                continue
+            }
+            guard remaining > 0 else { return result + "…" }
+            if pendingSpace { result.append(" ") }
+            result.append(character)
+            remaining -= 1
+            pendingSpace = false
+        }
+        return result
+    }
+}
+
+struct CanvasMotion {
+    private let phaseX: Double, phaseY: Double
+    private let periodX: Double, periodY: Double
+    private let amplitudeX: CGFloat, amplitudeY: CGFloat
+
+    /// 从完整节点 ID 派生相位，连续 UUID 也会有各自的运动方向和速度。
+    init(id: UUID, seed: UInt64) {
+        var random = LayoutRandom(id: id, seed: seed ^ 0xD134_2543_DE82_EF95)
+        phaseX = Double(random.fraction()) * 2 * .pi
+        phaseY = Double(random.fraction()) * 2 * .pi
+        periodX = 52 + Double(random.fraction()) * 34
+        periodY = 60 + Double(random.fraction()) * 40
+        amplitudeX = 3 + random.fraction() * 2
+        amplitudeY = 4 + random.fraction() * 2
+    }
+
+    /// 用前台活跃时间求位移，两个方向各有自己的周期。
+    func offset(at seconds: TimeInterval) -> CGPoint {
+        CGPoint(x: amplitudeX * sin(seconds * 2 * .pi / periodX + phaseX),
+                y: amplitudeY * sin(seconds * 2 * .pi / periodY + phaseY))
+    }
 }
 
 enum CanvasLayoutEngine {
@@ -57,12 +123,12 @@ enum CanvasLayoutEngine {
             height *= 1.25
         }
         // 密集场景继续扩展画布，确保每条记录都可见、可操作。
-        return reflow(items, geometry: geometry, previous: .init(frames: [:], height: height))
+        return reflow(items, geometry: geometry, previous: .init(frames: [:], height: height), seed: seed)
     }
 
     /// 尺寸变化时优先保留合法节点，再就近挪动遮挡或越界的节点。
     static func reflow(_ items: [CanvasItem], geometry: CanvasGeometry, previous: CanvasPlacement,
-                       preferredY: CGFloat = 0) -> CanvasPlacement {
+                       preferredY: CGFloat = 0, seed: UInt64 = 0) -> CanvasPlacement {
         let viewportHeight = max(geometry.size.height, geometry.top + geometry.bottom + 24)
         var height = max(viewportHeight, previous.height)
         let bounds = geometry.usableBounds(height: height)
@@ -70,30 +136,40 @@ enum CanvasLayoutEngine {
         var remaining: [CanvasItem] = []
         for item in items {
             let size = sizeFitting(item.size, bounds: bounds)
-            if let old = previous.frames[item.id] {
-                let candidate = size == old.size ? old : centered(size, at: center(old))
-                if canPlace(candidate, within: bounds, excluding: geometry.exclusions, around: frames.values) {
-                    frames[item.id] = candidate
-                    continue
-                }
+            if let old = previous.frames[item.id], size == old.size,
+               canPlace(old, within: bounds, excluding: geometry.exclusions, around: frames.values) {
+                frames[item.id] = old
+            } else {
+                remaining.append(.init(id: item.id, size: size))
             }
-            remaining.append(.init(id: item.id, size: size))
         }
 
         for item in remaining {
             if Task.isCancelled { return previous }
-            let previousCenter = previous.frames[item.id].map(center)
-            let start = previousCenter ?? CGPoint(x: bounds.midX, y: max(bounds.minY + 48, preferredY + 48))
-            if let candidate = closestFrame(for: item.size, near: start, geometry: geometry, height: height, frames: frames) {
+            if let old = previous.frames[item.id],
+               let candidate = closestFrame(for: item.size, near: center(old), geometry: geometry,
+                                            height: height, frames: frames) {
                 frames[item.id] = candidate
                 continue
             }
-            // 找不到近处空位时，在所有对象与禁止区之后留出一段可滚动空间。
+            var random = LayoutRandom(id: item.id, seed: seed)
+            let currentBounds = geometry.usableBounds(height: height)
+            let visible = currentBounds.intersection(geometry.usableBounds(height: viewportHeight)
+                .offsetBy(dx: 0, dy: preferredY))
+            if let candidate = sampleFrame(size: item.size, in: visible, excluding: geometry.exclusions,
+                                           around: frames.values, random: &random)
+                ?? (visible == currentBounds ? nil : sampleFrame(size: item.size, in: currentBounds,
+                    excluding: geometry.exclusions, around: frames.values, random: &random)) {
+                frames[item.id] = candidate
+                continue
+            }
+            // 从最后一个障碍向下加一段空间，横向位置依旧由种子决定。
             let lastFrame = frames.values.map(\.maxY).max() ?? geometry.top
             let lastExclusion = geometry.exclusions.map(\.maxY).max() ?? geometry.top
-            let top = max(lastFrame + clearance * 2, lastExclusion + drift, geometry.top + drift)
-            let candidate = CGRect(x: bounds.midX - item.size.width / 2, y: top,
-                                   width: item.size.width, height: item.size.height)
+            let top = max(lastFrame + clearance * 2 + 1, lastExclusion + drift + 1, geometry.top + drift)
+            let freeWidth = max(0, currentBounds.width - item.size.width - drift * 2)
+            let candidate = CGRect(x: currentBounds.minX + drift + freeWidth * random.fraction(),
+                                   y: top + 24 * random.fraction(), width: item.size.width, height: item.size.height)
             frames[item.id] = candidate
             height = max(height, candidate.maxY + geometry.bottom + drift)
         }
@@ -122,6 +198,7 @@ enum CanvasLayoutEngine {
         }.min { $0.1 < $1.1 }?.0
     }
 
+    /// 同一片区域内，按占地从大到小随机安排念头和项目。
     private static func sample(_ items: [CanvasItem], geometry: CanvasGeometry, height: CGFloat,
                                seed: UInt64) -> CanvasPlacement? {
         var random = LayoutRandom(state: seed)
@@ -134,23 +211,29 @@ enum CanvasLayoutEngine {
         var frames: [UUID: CGRect] = [:]
         for (item, _) in order {
             let size = sizeFitting(item.size, bounds: bounds)
-            let xRange = bounds.width - size.width - drift * 2
-            let yRange = bounds.height - size.height - drift * 2
-            guard xRange >= 0, yRange >= 0 else { return nil }
-            var found: CGRect?
-            for _ in 0..<400 {
-                let trial = CGRect(x: bounds.minX + drift + xRange * random.fraction(),
-                                   y: bounds.minY + drift + yRange * random.fraction(),
-                                   width: size.width, height: size.height)
-                if canPlace(trial, within: bounds, excluding: geometry.exclusions, around: frames.values) {
-                    found = trial
-                    break
-                }
-            }
-            guard let found else { return nil }
+            guard !Task.isCancelled,
+                  let found = sampleFrame(size: size, in: bounds, excluding: geometry.exclusions,
+                                          around: frames.values, random: &random) else { return nil }
             frames[item.id] = found
         }
         return CanvasPlacement(frames: frames, height: height)
+    }
+
+    /// 每个节点最多尝试四百次，再由上层尝试新一轮或扩展画布。
+    private static func sampleFrame(size: CGSize, in bounds: CGRect, excluding obstacles: [CGRect],
+                                    around others: Dictionary<UUID, CGRect>.Values,
+                                    random: inout LayoutRandom) -> CGRect? {
+        guard !bounds.isNull else { return nil }
+        let xRange = bounds.width - size.width - drift * 2
+        let yRange = bounds.height - size.height - drift * 2
+        guard xRange >= 0, yRange >= 0 else { return nil }
+        for _ in 0..<400 {
+            let trial = CGRect(x: bounds.minX + drift + xRange * random.fraction(),
+                               y: bounds.minY + drift + yRange * random.fraction(),
+                               width: size.width, height: size.height)
+            if canPlace(trial, within: bounds, excluding: obstacles, around: others) { return trial }
+        }
+        return nil
     }
 
     private static func closestFrame(for size: CGSize, near point: CGPoint, geometry: CanvasGeometry,
@@ -198,6 +281,17 @@ enum CanvasLayoutEngine {
 
 private struct LayoutRandom {
     var state: UInt64
+
+    /// 可直接用会话种子初始化整轮排布。
+    init(state: UInt64) { self.state = state }
+
+    /// 用 UUID 的全部字节稳定派生单个节点的随机序列。
+    init(id: UUID, seed: UInt64) {
+        var bytes = id.uuid
+        state = withUnsafeBytes(of: &bytes) { bytes in
+            bytes.reduce(seed) { ($0 ^ UInt64($1)) &* 0x100_0000_01B3 }
+        }
+    }
 
     /// 分布可重现，测试无需依赖平台随机数源。
     mutating func next() -> UInt64 {

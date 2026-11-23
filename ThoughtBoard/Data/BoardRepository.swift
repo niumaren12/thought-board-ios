@@ -87,6 +87,14 @@ final class BoardRepository {
         ideas.filter { $0.projectID == projectID && $0.deletedAt == nil }
     }
 
+    /// 复制顺序与项目详情一致，保留念头的全部正文和换行。
+    func copyText(for project: ProjectRecord) -> String {
+        let numberedIdeas = activeIdeas(in: project.id).enumerated().map { index, idea in
+            "\(index + 1). \(idea.text)"
+        }
+        return ([project.name] + numberedIdeas).joined(separator: "\n\n")
+    }
+
     /// 已删除念头按删除时间倒序，时间相同时以标识稳定排序。
     func deletedIdeas(in projectID: UUID) -> [IdeaRecord] {
         ideas.filter { $0.projectID == projectID && $0.deletedAt != nil }.sorted {

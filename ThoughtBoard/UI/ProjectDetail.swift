@@ -1,11 +1,12 @@
 import SwiftUI
+import UIKit
 
 struct ProjectDetail: View {
     let project: ProjectRecord
     let repository: BoardRepository
     @Binding var draft: String
     let onWrite: () -> Void
-    let onSpeak: () -> Void
+    let onSpeak: (VoicePressEvent) -> Void
     let onEditIdea: (UUID) -> Void
     let onEditProject: () -> Void
     let onMoveToCanvas: (IdeaRecord) -> Void
@@ -66,7 +67,9 @@ struct ProjectDetail: View {
             ToolbarItem(placement: .topBarLeading) {
                 RoundControl(icon: "chevron.left", label: "返回", action: { dismiss() })
             }
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                RoundControl(icon: "doc.on.doc", label: "复制项目", action: copyProject)
+                    .accessibilityIdentifier("copy-project")
                 Menu {
                     Button("编辑项目", systemImage: "pencil", action: onEditProject)
                     Button("删除项目", systemImage: "trash", role: .destructive) {
@@ -214,5 +217,11 @@ struct ProjectDetail: View {
             try repository.deleteProjectKeepingIdeas(project.id)
             onRemoved()
         } catch { onNotice(error.localizedDescription) }
+    }
+
+    /// 由用户主动触发，只向系统剪贴板写入纯文本。
+    private func copyProject() {
+        UIPasteboard.general.string = repository.copyText(for: project)
+        onNotice("已复制项目")
     }
 }

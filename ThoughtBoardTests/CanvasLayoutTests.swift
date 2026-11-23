@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import XCTest
 @testable import ThoughtBoard
@@ -11,6 +12,12 @@ final class CanvasLayoutTests: XCTestCase {
             let items = fixture(ideas: population.0, projects: population.1)
             let placements = CanvasLayoutEngine.scatter(items, geometry: geometry, seed: UInt64(seed))
             check(placements, items: items, geometry: geometry)
+            if population.0 < 10 {
+                let viewport = CGRect(origin: .zero, size: geometry.size)
+                let visible = items.filter { placements.frames[$0.id].map(viewport.contains) == true }
+                XCTAssertTrue(visible.contains { $0.size.width != $0.size.height })
+                XCTAssertTrue(visible.contains { $0.size.width == $0.size.height })
+            }
         }
     }
 
@@ -22,6 +29,59 @@ final class CanvasLayoutTests: XCTestCase {
         XCTAssertNotEqual(first.frames, second.frames)
         XCTAssertEqual(first, CanvasLayoutEngine.scatter(items, geometry: geometry, seed: 41))
         XCTAssertEqual(Set(first.frames.keys), Set(second.frames.keys))
+    }
+
+    /// 档位在同一会话内稳定，并覆盖四种常规尺寸和对应的中文预览。
+    func testIdeaCapacityUsesAllFourStableSeededSizes() {
+        let ids = fixture(ideas: 48, projects: 0).map(\.id)
+        let first = ids.map { IdeaBubbleSize(id: $0, seed: 41) }
+        XCTAssertEqual(Set(first), Set(IdeaBubbleSize.allCases))
+        XCTAssertEqual(first, ids.map { IdeaBubbleSize(id: $0, seed: 41) })
+        XCTAssertNotEqual(first, ids.map { IdeaBubbleSize(id: $0, seed: 42) })
+        let text = "今天下班以后记得买面包然后回家做饭"
+        for size in IdeaBubbleSize.allCases {
+            XCTAssertTrue((114...178).contains(size.bounds.width))
+            XCTAssertTrue((48...72).contains(size.bounds.height))
+            XCTAssertEqual(size.preview(text), String(text.prefix(size.rawValue)) + "…")
+            XCTAssertEqual(size.preview("  买\n面包  "), "买 面包")
+        }
+    }
+
+    /// 新记录寻找随机空位，已有记录仍留在本次会话原来的位置。
+    func testNewNodesUseSeededVacanciesAndKeepExistingFrames() {
+        let geometry = CanvasGeometry(size: CGSize(width: 393, height: 660))
+        let initial = fixture(ideas: 2, projects: 1)
+        let new = fixture(ideas: 4, projects: 0).last!
+        var previous = CanvasLayoutEngine.scatter(initial, geometry: geometry, seed: 41)
+        let project = initial[2]
+        let original = previous.frames[project.id]!
+        let moved = CanvasLayoutEngine.move(project.id, to: CGPoint(x: original.midX + 15, y: original.midY + 15),
+                                            geometry: geometry, placement: previous)
+        XCTAssertNotNil(moved)
+        XCTAssertNotEqual(moved, original)
+        previous.frames[project.id] = moved
+        let next = CanvasLayoutEngine.reflow(initial + [new], geometry: geometry, previous: previous, seed: 41)
+        check(next, items: initial + [new], geometry: geometry)
+        for item in initial { XCTAssertEqual(next.frames[item.id], previous.frames[item.id]) }
+        XCTAssertEqual(next, CanvasLayoutEngine.reflow(initial + [new], geometry: geometry, previous: next, seed: 41))
+        XCTAssertNotEqual(next.frames[new.id], CanvasLayoutEngine.reflow(initial + [new], geometry: geometry,
+                              previous: previous, seed: 42).frames[new.id])
+    }
+
+    /// 连续 ID 的念头和项目也有独立的相位，漂移始终在包络内。
+    func testMotionUsesIndependentPhasesAndStaysInsideEnvelope() {
+        let ids = fixture(ideas: 3, projects: 3).map(\.id)
+        let motions = ids.map { CanvasMotion(id: $0, seed: 39) }
+        for (id, motion) in zip(ids, motions) {
+            XCTAssertEqual(motion.offset(at: 12), CanvasMotion(id: id, seed: 39).offset(at: 12))
+            XCTAssertNotEqual(motion.offset(at: 2), motion.offset(at: 12))
+            for second in 0...200 {
+                let point = motion.offset(at: Double(second))
+                XCTAssertLessThanOrEqual(abs(point.x), 5)
+                XCTAssertLessThanOrEqual(abs(point.y), CanvasLayoutEngine.drift)
+            }
+        }
+        XCTAssertEqual(Set(motions.map { $0.offset(at: 0).x }).count, ids.count)
     }
 
     func testResizeAndActiveDivisionKeepLegalNodesAndStableIDs() {
@@ -63,9 +123,8 @@ final class CanvasLayoutTests: XCTestCase {
     private func fixture(ideas: Int, projects: Int) -> [CanvasItem] {
         (0..<(ideas + projects)).map { index in
             let id = UUID(uuidString: String(format: "00000000-0000-0000-0000-%012d", index))!
-            let size = index < ideas
-                ? CGSize(width: 106 + CGFloat(index % 5) * 15, height: 55 + CGFloat(index % 3) * 6)
-                : CGSize(width: 102, height: 102)
+            let sizes = IdeaBubbleSize.allCases
+            let size = index < ideas ? sizes[index % sizes.count].bounds : CGSize(width: 102, height: 102)
             return CanvasItem(id: id, size: size)
         }
     }
