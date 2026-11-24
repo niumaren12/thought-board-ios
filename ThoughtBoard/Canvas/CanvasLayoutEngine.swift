@@ -37,29 +37,6 @@ struct CanvasPlacement: Equatable, Sendable {
 
 enum CanvasSizeGrade: Int, CaseIterable, Sendable {
     case small, medium, large
-
-    /// 折叠预览空白，按完整字符截取。编辑入口继续使用原文。
-    func preview(_ text: String) -> String {
-        var result = ""
-        var remaining = switch self {
-        case .small: 5
-        case .medium: 8
-        case .large: 12
-        }
-        var pendingSpace = false
-        for character in text {
-            if character.isWhitespace {
-                pendingSpace = !result.isEmpty
-                continue
-            }
-            guard remaining > 0 else { return result + "…" }
-            if pendingSpace { result.append(" ") }
-            result.append(character)
-            remaining -= 1
-            pendingSpace = false
-        }
-        return result
-    }
 }
 
 enum CanvasShapeKind: CaseIterable, Sendable {

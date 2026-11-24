@@ -146,7 +146,7 @@ struct ProjectDetail: View {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 rowNumber(number, width: numberColumn, color: secondary)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(idea.text).font(CosmosType.font(15)).lineSpacing(4).lineLimit(2...4)
+                    Text(idea.text).font(CosmosType.font(15)).lineSpacing(4).lineLimit(4)
                         .foregroundStyle(Cosmos.ink)
                     Text(timeLabel(idea.createdAt)).font(CosmosType.font(11)).foregroundStyle(secondary)
                 }

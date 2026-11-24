@@ -90,6 +90,10 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertEqual(app.buttons["copy-project"].label, "复制")
         XCTAssertTrue(app.buttons["已删除 1"].exists)
         XCTAssertFalse(app.buttons["恢复"].exists)
+        let shortCard = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "比较几家装修报价。")).firstMatch
+        let longCard = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "量一下书桌尺寸，")).firstMatch
+        XCTAssertTrue(shortCard.isHittable && longCard.isHittable)
+        XCTAssertGreaterThan(longCard.frame.height - shortCard.frame.height, 14, "短正文不应占用第二行的高度")
         capture("锁定稿项目页", in: app)
 
         app.descendants(matching: .any)["project-header"].firstMatch.tap()

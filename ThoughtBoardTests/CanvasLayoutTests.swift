@@ -39,13 +39,10 @@ final class CanvasLayoutTests: XCTestCase {
         XCTAssertEqual(Set(first.map(\.grade)), Set(CanvasSizeGrade.allCases))
         XCTAssertEqual(first, ids.map { CanvasAppearance(id: $0, seed: 41) })
         XCTAssertNotEqual(first, ids.map { CanvasAppearance(id: $0, seed: 42) })
-        let text = "今天下班以后记得买面包然后回家做饭"
-        for (size, capacity) in zip(CanvasSizeGrade.allCases, [5, 8, 12]) {
+        for size in CanvasSizeGrade.allCases {
             XCTAssertTrue(CanvasShapeKind.allCases.allSatisfy { (44...156).contains($0.bounds(for: size).width) })
             let drop = CanvasShapeKind.drop.bounds(for: size)
             XCTAssertGreaterThan(drop.height, drop.width * 1.2)
-            XCTAssertEqual(size.preview(text), String(text.prefix(capacity)) + "…")
-            XCTAssertEqual(size.preview("  买\n面包  "), "买 面包")
         }
     }
 

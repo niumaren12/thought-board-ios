@@ -5,8 +5,18 @@ import UIKit.UIGestureRecognizerSubclass
 struct CanvasNode: Identifiable, Equatable, Sendable {
     let id: UUID
     let text: String
-    var color: String? = nil
-    var count = 0
+    let previewText: String
+    let color: String?
+    let count: Int
+
+    /// 在进入画布前折叠正文空白，预览截断交给实际的两行排版。
+    init(id: UUID, text: String, color: String? = nil, count: Int = 0) {
+        self.id = id
+        self.text = text
+        self.previewText = color == nil ? text.split(whereSeparator: \.isWhitespace).joined(separator: " ") : text
+        self.color = color
+        self.count = count
+    }
 
     var isProject: Bool { color != nil }
 }
@@ -250,10 +260,10 @@ struct CanvasBoard: View {
                     }
                     .foregroundStyle(Cosmos.surface)
                 } else {
-                    Text(appearance.grade.preview(node.text))
+                    Text(node.previewText)
                         .font(CosmosType.font(14))
                         .foregroundStyle(Cosmos.ink)
-                        .lineLimit(frame.height >= 94 ? 3 : 2)
+                        .lineLimit(2)
                         .lineSpacing(1)
                         .truncationMode(.tail)
                 }
@@ -473,7 +483,7 @@ private struct CanvasNodeShape: Shape {
     /// 以轮廓中部的实际宽度摆放文字，避开尖角和弧线。
     var textWidthRatio: CGFloat {
         switch kind {
-        case .roundedTriangle: 0.68
+        case .roundedTriangle: 0.62
         case .roundedHexagon: 0.74
         case .circle, .drop: 0.80
         case .oval, .capsule, .roundedRectangle, .roundedSquare: 0.84
@@ -483,7 +493,7 @@ private struct CanvasNodeShape: Shape {
     /// 重心偏下的轮廓把标签下移到宽阔处。
     var textOffsetRatio: CGFloat {
         switch kind {
-        case .roundedTriangle: 0.15
+        case .roundedTriangle: 0.24
         case .drop: 0.09
         default: 0
         }
