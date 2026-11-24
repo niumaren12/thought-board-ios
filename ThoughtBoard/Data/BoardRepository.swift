@@ -25,6 +25,10 @@ enum BoardRepositoryError: LocalizedError, Equatable {
     }
 }
 
+enum ProjectCopyScope: Equatable {
+    case all, active, ideas
+}
+
 @MainActor
 @Observable
 final class BoardRepository {
@@ -87,12 +91,21 @@ final class BoardRepository {
         ideas.filter { $0.projectID == projectID && $0.deletedAt == nil }
     }
 
-    /// 复制顺序与项目详情一致，保留念头的全部正文和换行。
+    /// 保留复制项目及有效念头的原有纯文本格式。
     func copyText(for project: ProjectRecord) -> String {
-        let numberedIdeas = activeIdeas(in: project.id).enumerated().map { index, idea in
-            "\(index + 1). \(idea.text)"
+        copyContent(for: project, scope: .active).text
+    }
+
+    /// 按项目详情的顺序复制全文，已删除标记和计数均从同一批记录派生。
+    func copyContent(for project: ProjectRecord, scope: ProjectCopyScope) -> (text: String, count: Int) {
+        let active = activeIdeas(in: project.id)
+        let records = scope == .all ? active + deletedIdeas(in: project.id) : active
+        let numberedIdeas = records.enumerated().map { index, idea in
+            let marker = idea.deletedAt == nil ? "" : "［已删除］"
+            return "\(index + 1). \(marker)\(idea.text)"
         }
-        return ([project.name] + numberedIdeas).joined(separator: "\n\n")
+        let sections = scope == .ideas ? numberedIdeas : [project.name] + numberedIdeas
+        return (sections.joined(separator: "\n\n"), records.count)
     }
 
     /// 已删除念头按删除时间倒序，时间相同时以标识稳定排序。
@@ -164,11 +177,25 @@ final class BoardRepository {
         let idea = try requireIdea(id)
         guard let projectID = idea.projectID else { throw BoardRepositoryError.invalidIdeaState }
         guard idea.deletedAt == nil else { return }
+        try softDeleteIdeas([id], in: projectID)
+    }
+
+    /// 先核对所有归属，再一次提交可恢复的删除操作。重复调用不覆盖原删除时间。
+    func softDeleteIdeas(_ ids: Set<UUID>, in projectID: UUID) throws {
+        guard !ids.isEmpty else { return }
         try validateProject(projectID)
+        let items = try ids.map { id in
+            let idea = try requireIdea(id)
+            guard idea.projectID == projectID else { throw BoardRepositoryError.invalidIdeaState }
+            return idea
+        }.filter { $0.deletedAt == nil }
+        guard !items.isEmpty else { return }
         try commit {
             let now = Date()
-            idea.deletedAt = now
-            idea.updatedAt = now
+            for idea in items {
+                idea.deletedAt = now
+                idea.updatedAt = now
+            }
         }
     }
 

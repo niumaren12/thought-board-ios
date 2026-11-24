@@ -69,20 +69,68 @@ final class BoardRepositoryTests: XCTestCase {
         XCTAssertEqual(store.unassigned.map(\.id), [second.id])
     }
 
-    /// 复制项目时按界面顺序编号，保留多行原文，跳过软删除和未归类的念头。
+    /// 多选删除整批保存，并且不会修改已经删除或归属于其他项目的记录。
+    @MainActor
+    func testBatchDeletionIsAtomicAndPreservesIdentity() throws {
+        enum ExpectedFailure: Error { case diskUnavailable }
+        let container = try BoardRepository.makeContainer(inMemory: true)
+        var failSave = false
+        let store = try BoardRepository(container: container) { context in
+            if failSave { throw ExpectedFailure.diskUnavailable }
+            try context.save()
+        }
+        let project = try store.createProject(name: "书房", colorToken: "sand")
+        let other = try store.createProject(name: "周末", colorToken: "sage")
+        let first = try store.createIdea(text: "语音原文", source: .speech, projectID: project.id)
+        let second = try store.createIdea(text: "补一行字", source: .typed, projectID: project.id)
+        let elsewhere = try store.createIdea(text: "另一个项目", source: .typed, projectID: other.id)
+        let active = store.activeIdeas(in: project.id)
+        XCTAssertThrowsError(try store.softDeleteIdeas([first.id, elsewhere.id], in: project.id))
+        failSave = true
+        XCTAssertThrowsError(try store.softDeleteIdeas([first.id, second.id], in: project.id))
+        XCTAssertEqual(store.activeIdeas(in: project.id), active)
+        XCTAssertTrue(store.deletedIdeas(in: project.id).isEmpty)
+
+        failSave = false
+        try store.softDeleteIdeas([first.id, second.id], in: project.id)
+        let deleted = store.deletedIdeas(in: project.id)
+        XCTAssertEqual(Set(deleted.map(\.id)), [first.id, second.id])
+        XCTAssertEqual(Set(deleted.compactMap(\.deletedAt)).count, 1)
+        XCTAssertEqual(store.activeIdeas(in: other.id), [elsewhere])
+        try store.softDeleteIdeas([first.id, second.id], in: project.id)
+        XCTAssertEqual(store.deletedIdeas(in: project.id), deleted)
+        try store.restoreIdea(first.id)
+        XCTAssertEqual(store.activeIdeas(in: project.id).first?.originalText, first.originalText)
+        XCTAssertEqual(store.activeIdeas(in: project.id).first?.id, first.id)
+    }
+
+    /// 三种复制按界面顺序保留全文，仅「复制全部」包含带标记的软删除项。
     @MainActor
     func testCopyProjectTextMatchesVisibleIdeas() throws {
         let store = try memoryStore()
         let project = try store.createProject(name: "书房", colorToken: "sand")
         XCTAssertEqual(store.copyText(for: project), "书房")
+        XCTAssertEqual(store.copyContent(for: project, scope: .ideas).text, "")
         try store.createIdea(text: "书架\n先量墙面", source: .typed, projectID: project.id)
-        let removed = try store.createIdea(text: "已经删除", source: .typed, projectID: project.id)
+        let removed = try store.createIdea(text: "已经删除\n保留换行", source: .typed, projectID: project.id)
         try store.createIdea(text: "灯具 👋", source: .typed, projectID: project.id)
         try store.createIdea(text: "未归类", source: .typed)
+        let other = try store.createProject(name: "书房", colorToken: "clay")
+        try store.createIdea(text: "同名项目的念头", source: .typed, projectID: other.id)
         try store.softDeleteIdea(removed.id)
         let texts = store.activeIdeas(in: project.id).map(\.text)
         XCTAssertEqual(Set(texts), ["书架\n先量墙面", "灯具 👋"])
-        XCTAssertEqual(store.copyText(for: project), "书房\n\n1. \(texts[0])\n\n2. \(texts[1])")
+        let activeText = "1. \(texts[0])\n\n2. \(texts[1])"
+        let all = store.copyContent(for: project, scope: .all)
+        XCTAssertEqual(all.text, "书房\n\n\(activeText)\n\n3. ［已删除］已经删除\n保留换行")
+        XCTAssertEqual(all.count, 3)
+        let active = store.copyContent(for: project, scope: .active)
+        XCTAssertEqual(active.text, "书房\n\n\(activeText)")
+        XCTAssertEqual(active.count, 2)
+        XCTAssertEqual(store.copyText(for: project), active.text)
+        let ideasOnly = store.copyContent(for: project, scope: .ideas)
+        XCTAssertEqual(ideasOnly.text, activeText)
+        XCTAssertEqual(ideasOnly.count, 2)
     }
 
     /// 首页撤销保留原正文、时间和标识，同一撤销最多恢复一份。

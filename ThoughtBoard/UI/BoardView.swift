@@ -18,6 +18,10 @@ struct BoardView: View {
     @State private var homeDraft = ""
     @State private var projectDrafts: [UUID: String] = [:]
     @State private var homeFocused = false
+    @State private var homeInputExpanded = false
+    @State private var canvasDensity: CanvasDensity = .sparse
+    @State private var headerHeight: CGFloat = 0
+    @State private var menuHeight: CGFloat = 0
     @State private var notice: Notice?
     @State private var queuedNotices: [Notice] = []
     @State private var deleting: IdeaRecord?
@@ -43,21 +47,17 @@ struct BoardView: View {
                             onWrite: { saveText(in: id) }, onSpeak: { handleVoicePress($0, projectID: id) },
                             onEditIdea: { route = .idea($0) }, onEditProject: { route = .project(id) },
                             onMoveToCanvas: moveToCanvas,
-                            onNotice: { show($0) }, notice: notice
+                            onNotice: { show($0) }, notice: notice, voice: voiceFor(id)
                         )
                     } else {
                         ContentUnavailableView("找不到这个项目", systemImage: "tray")
                     }
                 }
         }
-        .accessibilityHidden(voice != nil)
-        .overlay {
-            if let voice {
-                VoiceCaptureView(capture: voice, onSave: { text, id, projectID in
-                    let existingTarget = repository.projects.contains { $0.id == projectID } ? projectID : nil
-                    try repository.createIdea(text: text, source: .speech, projectID: existingTarget, id: id)
-                }, onClose: { self.voice = nil })
-            }
+        .modifier(VoiceCaptureLifecycle(capture: voice))
+        .onChange(of: path, initial: true) { _, _ in restoreVoice(in: path.last) }
+        .onChange(of: route?.id) { _, value in
+            if value != nil { voice?.interrupted() }
         }
         .tint(Cosmos.accent)
         .sheet(item: $route, onDismiss: resumePresentation, content: sheet)
@@ -88,76 +88,115 @@ struct BoardView: View {
     }
 
     private var home: some View {
-        VStack(spacing: 0) {
-            HStack {
-                RoundControl(icon: "line.3.horizontal", label: "打开菜单") { route = .menu }
-                    .accessibilityIdentifier("home-menu")
-                Spacer()
-                Text("选择")
-                    .font(CosmosType.font(16))
-                    .tracking(0.5)
-                    .foregroundStyle(contrast == .increased ? Cosmos.accessibleInk : Cosmos.secondary)
-                    .frame(minWidth: 71, minHeight: 44)
+        ZStack(alignment: .top) {
+            // 键盘与长文输入遮住原画布，画布的容器几何保持原位。
+            VStack(spacing: 0) {
+                Color.clear.frame(height: menuHeight)
+                CanvasBoard(nodes: nodes, seed: seed,
+                            suspended: scenePhase != .active || homeFocused || route != nil
+                                || voice?.isCapturing == true || !path.isEmpty || notice != nil
+                                || deleting != nil || showingExporter,
+                            driftEnabled: driftEnabled, onOpen: { node in
+                    if node.isProject { path.append(node.id) } else { route = .idea(node.id) }
+                }, onChooseProject: { route = .idea($0.id) }, onDrop: assign,
+                            headerInset: max(0, headerHeight - menuHeight),
+                            viewportObscured: homeFocused || homeInputExpanded || headerHeight <= menuHeight,
+                            onDensityChange: { canvasDensity = $0 })
+                Color.clear.frame(height: 70)
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 6)
+            .ignoresSafeArea(.keyboard, edges: .bottom)
+            .opacity(homeInputExpanded ? 0 : 1)
+            .allowsHitTesting(!homeInputExpanded)
+            .accessibilityHidden(homeInputExpanded)
 
-            TimelineView(.periodic(from: Date(), by: 60)) { context in
-                Text(greeting(for: context.date))
-                    .font(CosmosType.font(29))
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(Cosmos.ink)
-                    .padding(.horizontal, 22)
-                    .padding(.top, 6)
-                    .padding(.bottom, 10)
+            VStack(spacing: 0) {
+                HStack {
+                    RoundControl(icon: "line.3.horizontal", label: "打开菜单") { route = .menu }
+                        .accessibilityIdentifier("home-menu")
+                    Spacer()
+                    Text("选择")
+                        .font(CosmosType.font(16))
+                        .tracking(0.5)
+                        .foregroundStyle(contrast == .increased ? Cosmos.accessibleInk : Cosmos.secondary)
+                        .frame(minWidth: 71, minHeight: 44)
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 6)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { menuHeight = $0 }
+
+                TimelineView(.periodic(from: Date(), by: 60)) { context in
+                    Text(greeting(for: context.date))
+                        .font(CosmosType.font(29))
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(canvasDensity == .packed
+                            ? (contrast == .increased ? Cosmos.accessibleInk : Cosmos.secondary) : Cosmos.ink)
+                        .padding(.horizontal, 22)
+                        .padding(.top, 6)
+                        .padding(.bottom, 10)
+                }
+                .opacity(homeInputExpanded ? 0 : 1)
+                .accessibilityHidden(homeInputExpanded)
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
 
-            CanvasBoard(nodes: nodes, seed: seed,
-                        suspended: scenePhase != .active || homeFocused || route != nil || voice != nil
-                            || !path.isEmpty || notice != nil || deleting != nil || showingExporter,
-                        driftEnabled: driftEnabled, onOpen: { node in
-                if node.isProject { path.append(node.id) } else { route = .idea(node.id) }
-            }, onChooseProject: { route = .idea($0.id) }, onDrop: assign)
-
-            if let notice { QuietNotice(text: notice.text, actionLabel: notice.actionLabel, action: notice.action) }
-
-            InputDock(placeholder: "写下一个念头…", text: $homeDraft, onFocus: { homeFocused = $0 },
-                      onSend: { saveText(in: nil) }, onSpeak: { handleVoicePress($0, projectID: nil) })
+            GeometryReader { geometry in
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    if let notice, !homeInputExpanded {
+                        QuietNotice(text: notice.text, actionLabel: notice.actionLabel, action: notice.action)
+                    }
+                    InputDock(placeholder: "写下一个念头…", text: $homeDraft, onFocus: { homeFocused = $0 },
+                              onSend: { saveText(in: nil) }, onSpeak: { handleVoicePress($0, projectID: nil) },
+                              maximumHeight: max(58, geometry.size.height - menuHeight - 8),
+                              onExpanded: { homeInputExpanded = $0 }, voice: voiceFor(nil))
+                }
+            }
         }
         .background(Cosmos.canvas.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
     }
 
-    /// 用同一窗口的覆盖层承接转写，让原麦克风留在触摸链上直到松手。
+    /// 恢复当前页面所属的草稿。切换项目或返回首页会立即停止旧页面收音。
+    private func restoreVoice(in projectID: UUID?) {
+        if let voice, voice.draft.projectID == projectID { return }
+        voice?.leave()
+        var service: any SpeechCaptureService = OnDeviceSpeechCapture()
+        var draftFile = VoiceCaptureDraftFile(projectID: projectID)
+        #if DEBUG && targetEnvironment(simulator)
+        let environment = ProcessInfo.processInfo.environment
+        if let token = environment["THOUGHT_BOARD_UI_TEST_STORE"], let id = UUID(uuidString: token) {
+            if environment["THOUGHT_BOARD_UI_TEST_VOICE"] == "1" { service = UITestSpeechCapture() }
+            let draftName = projectID.map { "VoiceDraft-" + $0.uuidString + ".json" } ?? "VoiceDraft.json"
+            draftFile = VoiceCaptureDraftFile(url: URL.temporaryDirectory
+                .appending(path: "ui-test-" + id.uuidString, directoryHint: .isDirectory)
+                .appending(path: draftName))
+        } else {
+            try? VoiceCaptureDraftFile.migrateLegacyProjectDraft()
+        }
+        #else
+        try? VoiceCaptureDraftFile.migrateLegacyProjectDraft()
+        #endif
+        let capture = VoiceCaptureState(projectID: projectID, service: service, file: draftFile,
+                                        isAlreadySaved: { id in repository.ideas.contains { $0.id == id } },
+                                        write: { text, id, target in
+            try repository.createIdea(text: text, source: .speech, projectID: target, id: id)
+        })
+        if scenePhase != .active { capture.sceneInactive(background: scenePhase == .background) }
+        capture.open()
+        voice = capture
+    }
+
+    /// 只把转写和恢复的草稿显示在其最初归属的输入栏。
+    private func voiceFor(_ projectID: UUID?) -> VoiceCaptureState? {
+        guard let voice, voice.draft.projectID == projectID else { return nil }
+        return voice
+    }
+
+    /// 触摸和辅助功能操作都由当前归属的同一状态机收尾。
     private func handleVoicePress(_ event: VoicePressEvent, projectID: UUID?) {
-        if let voice {
-            voice.press(event)
-            return
-        }
-        guard scenePhase == .active else { return }
-        switch event {
-        case .began, .accessibilityActivate:
-            var service: any SpeechCaptureService = OnDeviceSpeechCapture()
-            var draftFile = VoiceCaptureDraftFile()
-            #if DEBUG && targetEnvironment(simulator)
-            let environment = ProcessInfo.processInfo.environment
-            if environment["THOUGHT_BOARD_UI_TEST_VOICE"] == "1",
-               let token = environment["THOUGHT_BOARD_UI_TEST_STORE"], let id = UUID(uuidString: token) {
-                service = UITestSpeechCapture()
-                draftFile = VoiceCaptureDraftFile(url: URL.temporaryDirectory
-                    .appending(path: "ui-test-" + id.uuidString, directoryHint: .isDirectory)
-                    .appending(path: "VoiceDraft.json"))
-            }
-            #endif
-            let capture = VoiceCaptureState(projectID: projectID, service: service, file: draftFile) { id in
-                repository.ideas.contains { $0.id == id }
-            }
-            capture.open()
-            voice = capture
-            capture.press(event)
-        case .ended, .cancelled:
-            break
-        }
+        if case .began = event { restoreVoice(in: projectID) }
+        if case .accessibilityActivate = event { restoreVoice(in: projectID) }
+        voiceFor(projectID)?.press(event)
     }
 
     @ViewBuilder
@@ -168,6 +207,7 @@ struct BoardView: View {
                 switch action {
                 case .close: route = nil
                 case .openProject(let id): pendingProject = id; route = nil
+                case .openIdea(let id): pendingRoute = .idea(id); route = nil
                 case .newProject: pendingRoute = .project(nil); route = nil
                 case .about: pendingRoute = .about; route = nil
                 case .export: pendingRoute = .export; route = nil
@@ -293,7 +333,9 @@ struct BoardView: View {
     }
 
     private func greeting(for date: Date) -> String {
-        switch Calendar.current.component(.hour, from: date) {
+        if canvasDensity == .crowded { return "这儿有点挤了。\n先给几个念头找个项目吧。" }
+        if canvasDensity == .packed { return "已经帮你挤了挤。" }
+        return switch Calendar.current.component(.hour, from: date) {
         case 5..<11: "早安，留住一个念头。"
         case 11..<17: "下午好，慢慢想。"
         case 17..<22: "晚上好，把念头安顿好。"

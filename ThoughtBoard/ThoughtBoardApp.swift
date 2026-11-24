@@ -53,9 +53,9 @@ struct ThoughtBoardApp: App {
             let opened = try BoardRepository(container: container)
             #if DEBUG && targetEnvironment(simulator)
             if let sample = ProcessInfo.processInfo.environment["THOUGHT_BOARD_UI_TEST_SAMPLE"],
-               ["1", "locked-review"].contains(sample), testStoreURL != nil,
+               ["1", "locked-review", "sparse-motion", "overflow", "single-note"].contains(sample), testStoreURL != nil,
                opened.ideas.isEmpty, opened.projects.isEmpty {
-                try loadScreenshotSample(into: opened, forLockedReview: sample == "locked-review")
+                try loadScreenshotSample(into: opened, sample: sample)
             }
             #endif
             repository = opened
@@ -67,8 +67,24 @@ struct ThoughtBoardApp: App {
 
     #if DEBUG && targetEnvironment(simulator)
     /// 视觉验收使用独立的示例数据，冷启动时读取上一次写入的同一批记录。
-    private func loadScreenshotSample(into store: BoardRepository, forLockedReview: Bool) throws {
+    private func loadScreenshotSample(into store: BoardRepository, sample: String) throws {
+        if sample == "single-note" {
+            try store.createIdea(text: "留一点空白", source: .typed)
+            return
+        }
         let study = try store.createProject(name: "书房", colorToken: "terracotta")
+        if sample == "sparse-motion" {
+            try store.createIdea(text: "留一点空白", source: .typed)
+            try store.createIdea(text: "给朋友回一封信", source: .typed)
+            return
+        }
+        if sample == "overflow" {
+            for index in 1...52 {
+                try store.createIdea(text: String(format: "容量测试 %02d", index), source: .typed)
+            }
+            return
+        }
+        let forLockedReview = sample == "locked-review"
         let weekend = try store.createProject(name: "周末", colorToken: forLockedReview ? "softTerracotta" : "sand")
         for text in ["留一点空白", "下楼买一束花", "给朋友回一封信", "找个下午去看海", "记下今天那家好喝的咖啡店"] {
             try store.createIdea(text: text, source: .typed)
@@ -108,7 +124,7 @@ final class UITestSpeechCapture: SpeechCaptureService {
             receive(.transcript(.init(text: "今天去超市")))
             try? await Task.sleep(for: .milliseconds(160))
             guard !Task.isCancelled else { return }
-            receive(.segmentEnded)
+            receive(.speechPause)
             receive(.transcript(.init(text: "回来买杯咖啡")))
         }
     }

@@ -295,7 +295,7 @@ struct ProjectEditSheet: View {
 }
 
 enum LocalMenuAction {
-    case close, openProject(UUID), newProject, export, about
+    case close, openIdea(UUID), openProject(UUID), newProject, export, about
 }
 
 struct LocalMenuSheet: View {
@@ -304,6 +304,7 @@ struct LocalMenuSheet: View {
     let action: (LocalMenuAction) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
+    @State private var showsUnassigned = false
 
     var body: some View {
         ScrollView {
@@ -315,16 +316,7 @@ struct LocalMenuSheet: View {
                 }
                 Text("只在这台 iPhone，慢慢收集。")
                     .font(CosmosType.font(13)).foregroundStyle(contrast == .increased ? Cosmos.accessibleInk : Cosmos.secondary)
-                Button { action(.close) } label: {
-                    HStack {
-                        Ellipse().stroke(Cosmos.secondary).frame(width: 15, height: 10)
-                        Text("未归类念头")
-                        Spacer()
-                        Text(repository.unassigned.count.formatted()).monospacedDigit().foregroundStyle(Cosmos.secondary)
-                    }
-                    .padding(.horizontal, 14).frame(minHeight: 52)
-                    .background(Cosmos.canvas, in: RoundedRectangle(cornerRadius: 14))
-                }
+                unassignedSection
                 Divider().overlay(Cosmos.line)
                 ForEach(repository.projects) { project in
                     Button { action(.openProject(project.id)) } label: {
@@ -359,6 +351,43 @@ struct LocalMenuSheet: View {
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
         .presentationBackground(Cosmos.surface)
+    }
+
+    /// 复用菜单原有入口浏览全部未归类念头，首屏放不下的记录也能直接打开。
+    private var unassignedSection: some View {
+        let ideas = repository.unassigned
+        return VStack(alignment: .leading, spacing: 4) {
+            Button {
+                if ideas.isEmpty { action(.close) } else { showsUnassigned.toggle() }
+            } label: {
+                HStack {
+                    Ellipse().stroke(Cosmos.secondary).frame(width: 15, height: 10)
+                    Text("未归类念头")
+                    Spacer()
+                    Text(ideas.count.formatted()).monospacedDigit().foregroundStyle(Cosmos.secondary)
+                }
+                .padding(.horizontal, 14).frame(minHeight: 52)
+                .background(Cosmos.canvas, in: RoundedRectangle(cornerRadius: 14))
+            }
+            .accessibilityIdentifier("open-unassigned")
+            .accessibilityValue(showsUnassigned ? "已展开" : "已收起")
+            if showsUnassigned {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(ideas) { item in
+                        Button { action(.openIdea(item.id)) } label: {
+                            Text(item.text)
+                                .lineLimit(2)
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .padding(.horizontal, 14)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("未归类念头，\(item.text)")
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("unassigned-ideas")
+            }
+        }
     }
 
     private func menuRow(_ name: String, action: @escaping () -> Void) -> some View {

@@ -53,57 +53,92 @@ final class VoiceCaptureTests: XCTestCase {
         XCTAssertEqual(capture.draft.text, "今天去超市\n今天去公司。")
     }
 
-    func testIdenticalWordsInSeparateTasksAreKeptOncePerTask() async throws {
-        let (capture, speech, _) = try fixture()
-        capture.press(.began)
-        await waitUntil { capture.phase == .recording }
-        for _ in 0..<2 { speech.emit(.transcript(.init(text: "再见。"))) }
-        speech.emit(.segmentEnded)
-        for _ in 0..<2 { speech.emit(.transcript(.init(text: "再见。"))) }
-        XCTAssertEqual(capture.draft.text, "再见。\n再见。")
-    }
-
-    func testReleaseAndFinalResultRequireExplicitSaveAndRetainProject() async throws {
+    func testReleaseAndFinalResultSaveExactlyOnceToOriginalProject() async throws {
         let projectID = UUID()
-        let (capture, speech, file) = try fixture(projectID: projectID)
+        var writes = [VoiceCaptureDraft]()
+        let (capture, speech, file) = try fixture(projectID: projectID) { text, id, target in
+            writes.append(.init(id: id, projectID: target, text: text))
+        }
         capture.press(.began)
         await waitUntil { capture.phase == .recording }
         speech.emit(.transcript(.init(text: "先说第一段。")))
-        speech.emit(.segmentEnded)
+        speech.emit(.speechPause)
         speech.emit(.transcript(.init(text: "然后说第二段")))
-        XCTAssertEqual(capture.phase, .recording)
+        let late = try XCTUnwrap(speech.sink)
+        XCTAssertTrue(writes.isEmpty)
+        XCTAssertEqual(speech.starts, 1)
         capture.press(.ended)
         XCTAssertEqual(speech.finishes, 1)
         XCTAssertEqual(capture.phase, .finalizing)
-        XCTAssertFalse(capture.canSave)
+        XCTAssertTrue(writes.isEmpty)
         speech.emit(.transcript(.init(text: "然后说第二段。")))
         speech.emit(.finished)
-        XCTAssertEqual(capture.phase, .editing)
-        XCTAssertEqual(try file.load()?.text, "先说第一段。\n然后说第二段。")
-
-        capture.updateText("校对后的两段")
-        XCTAssertTrue(capture.confirmSave { text, id, target in
-            XCTAssertEqual(text, "校对后的两段")
-            XCTAssertEqual(id, capture.draft.id)
-            XCTAssertEqual(target, projectID)
-        })
+        late(.finished)
+        capture.press(.ended)
+        XCTAssertEqual(capture.phase, .saved)
+        XCTAssertEqual(writes.map(\.text), ["先说第一段。\n然后说第二段。"])
+        XCTAssertEqual(writes.first?.id, capture.draft.id)
+        XCTAssertEqual(writes.first?.projectID, projectID)
         XCTAssertNil(try file.load())
     }
 
-    func testReleaseDuringTaskRolloverAcceptsBothPendingFinals() async throws {
-        let (capture, speech, file) = try fixture()
+    func testFinalDuringHoldKeepsDraftAndDoesNotRestartOrSaveOnRelease() async throws {
+        var writes = 0
+        let (capture, speech, file) = try fixture { _, _, _ in writes += 1 }
         capture.press(.began)
         await waitUntil { capture.phase == .recording }
-        speech.emit(.transcript(.init(text: "之前识别错的句子")))
-        // 已经暂存下一请求，旧任务的最终回调仍可以整句更正。
+        speech.emit(.transcript(.init(text: "系统提前结束了转写。")))
+        speech.emit(.finished)
         capture.press(.ended)
-        speech.emit(.transcript(.init(text: "计划下周一开会。")))
-        speech.emit(.segmentEnded)
-        XCTAssertEqual(capture.phase, .finalizing)
-        speech.emit(.transcript(.init(text: "提前准备材料。")))
+        XCTAssertEqual(capture.phase, .editing)
+        XCTAssertEqual(writes, 0)
+        XCTAssertEqual(speech.starts, 1)
+        XCTAssertEqual(speech.finishes, 0)
+        XCTAssertEqual(try file.load()?.text, "系统提前结束了转写。")
+    }
+
+    func testFailedFinalSaveCanBeEditedAndRetriedWithSameDraftID() async throws {
+        enum Expected: Error { case writeFailed }
+        var ids = [UUID]()
+        var savedText: String?
+        let (capture, speech, file) = try fixture { text, id, _ in
+            ids.append(id)
+            if ids.count == 1 { throw Expected.writeFailed }
+            savedText = text
+        }
+        capture.press(.began)
+        await waitUntil { capture.phase == .recording }
+        speech.emit(.transcript(.init(text: "写入失败后的草稿")))
+        capture.press(.ended)
         speech.emit(.finished)
         XCTAssertEqual(capture.phase, .editing)
-        XCTAssertEqual(try file.load()?.text, "计划下周一开会。\n提前准备材料。")
+        XCTAssertEqual(try file.load()?.text, "写入失败后的草稿")
+        capture.updateText("修订后的草稿")
+        XCTAssertTrue(capture.confirmSave())
+        XCTAssertEqual(ids, [capture.draft.id, capture.draft.id])
+        XCTAssertEqual(savedText, "修订后的草稿")
+        XCTAssertNil(try file.load())
+    }
+
+    func testDeniedPermissionAndEmptyFinalCreateNoIdea() async throws {
+        var writes = 0
+        let (capture, speech, file) = try fixture { _, _, _ in writes += 1 }
+        speech.delaysAccess = true
+        capture.press(.began)
+        await waitUntil { speech.pendingAccess != nil }
+        speech.completeAccess(.denied)
+        await waitUntil { capture.phase == .denied }
+        XCTAssertEqual(speech.starts, 0)
+        capture.useEditableText()
+        speech.delaysAccess = false
+        capture.press(.accessibilityActivate)
+        await waitUntil { capture.phase == .recording }
+        capture.press(.accessibilityActivate)
+        speech.emit(.finished)
+        XCTAssertEqual(capture.phase, .editing)
+        XCTAssertEqual(capture.notice, "没听清，可以再说一次。")
+        XCTAssertNil(try file.load())
+        XCTAssertEqual(writes, 0)
     }
 
     func testPendingPermissionNeverStartsAfterReleaseOrNewViewOpen() async throws {
@@ -165,7 +200,7 @@ final class VoiceCaptureTests: XCTestCase {
         XCTAssertEqual(capture.phase, .recording)
         speech.emit(.transcript(.init(text: "新的文字")))
         capture.press(.ended)
-        speech.emit(.finished)
+        speech.emit(.failure)
         XCTAssertEqual(try file.load()?.text, "已经保留\n新的文字")
     }
 
@@ -185,13 +220,14 @@ final class VoiceCaptureTests: XCTestCase {
     }
 
     /// 草稿和录音服务都在进程内隔离，测试无需麦克风及系统权限。
-    private func fixture(projectID: UUID? = nil, timeout: Duration = .seconds(2))
+    private func fixture(projectID: UUID? = nil, timeout: Duration = .seconds(2),
+                         write: @escaping (String, UUID, UUID?) throws -> Void = { _, _, _ in })
         throws -> (VoiceCaptureState, FakeSpeechCapture, VoiceCaptureDraftFile) {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
         let file = VoiceCaptureDraftFile(url: folder.appending(path: "draft.json"))
         let speech = FakeSpeechCapture()
-        return (VoiceCaptureState(projectID: projectID, service: speech, file: file, finalizationTimeout: timeout),
+        return (VoiceCaptureState(projectID: projectID, service: speech, file: file, finalizationTimeout: timeout, write: write),
                 speech, file)
     }
 

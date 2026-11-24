@@ -10,7 +10,6 @@ struct SpeechTranscriptUpdate: Sendable {
 struct SpeechTranscript {
     private(set) var stable = ""
     private(set) var partial = ""
-    private(set) var unstableSuffixLength = 0
     private var paused = false
     private var firstStart: TimeInterval?
     private var lastStart: TimeInterval?
@@ -48,7 +47,6 @@ struct SpeechTranscript {
                 self.firstStart = start
                 self.lastStart = start
                 self.lastDuration = duration
-                unstableSuffixLength = 0
                 return
             }
         }
@@ -85,14 +83,11 @@ struct SpeechTranscript {
             if start == nil { lastDuration = nil }
         }
 
-        let unchanged = zip(partial, revision).prefix { $0.0 == $0.1 }.count
         partial = revision
-        unstableSuffixLength = min(9, revision.count - unchanged)
         if let start, let duration, duration > 0 {
             if firstStart == nil { firstStart = start }
             lastStart = start
             lastDuration = duration
-            unstableSuffixLength = 0
         }
     }
 
