@@ -6,6 +6,7 @@ struct BoardView: View {
 
     @AppStorage("driftEnabled") private var driftEnabled = true
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var path: [UUID] = []
     @State private var route: BoardRoute?
     @State private var pendingRoute: BoardRoute?
@@ -42,7 +43,7 @@ struct BoardView: View {
                             onWrite: { saveText(in: id) }, onSpeak: { handleVoicePress($0, projectID: id) },
                             onEditIdea: { route = .idea($0) }, onEditProject: { route = .project(id) },
                             onMoveToCanvas: moveToCanvas,
-                            onNotice: { show($0) }, onRemoved: { path.removeLast() }, notice: notice
+                            onNotice: { show($0) }, notice: notice
                         )
                     } else {
                         ContentUnavailableView("找不到这个项目", systemImage: "tray")
@@ -92,29 +93,22 @@ struct BoardView: View {
                 RoundControl(icon: "line.3.horizontal", label: "打开菜单") { route = .menu }
                     .accessibilityIdentifier("home-menu")
                 Spacer()
-                Menu {
-                    Button("新建项目", systemImage: "plus") { route = .project(nil) }
-                    Button("重新散落", systemImage: "shuffle") { seed = UInt64.random(in: 1...UInt64.max) }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 17))
-                        .foregroundStyle(Cosmos.ink)
-                        .frame(width: 40, height: 40)
-                        .background(Cosmos.surface, in: Circle())
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                }.accessibilityLabel("更多")
+                Text("选择")
+                    .font(CosmosType.font(16))
+                    .tracking(0.5)
+                    .foregroundStyle(contrast == .increased ? Cosmos.accessibleInk : Cosmos.secondary)
+                    .frame(minWidth: 71, minHeight: 44)
             }
             .padding(.horizontal, 20)
             .padding(.top, 6)
 
             TimelineView(.periodic(from: Date(), by: 60)) { context in
                 Text(greeting(for: context.date))
-                    .font(CosmosType.font(19))
+                    .font(CosmosType.font(29))
                     .multilineTextAlignment(.center)
                     .foregroundStyle(Cosmos.ink)
                     .padding(.horizontal, 22)
-                    .padding(.top, 19)
+                    .padding(.top, 6)
                     .padding(.bottom, 10)
             }
 
@@ -198,11 +192,17 @@ struct BoardView: View {
         case .project(let id):
             let project = repository.projects.first(where: { $0.id == id })
             ProjectEditSheet(project: project, count: id.map { repository.activeIdeas(in: $0).count } ?? 0,
-                             existingNames: repository.projects.filter { $0.id != id }.map(\.name)) { name, color in
+                             existingNames: repository.projects.filter { $0.id != id }.map(\.name),
+                             deletedCount: id.map { repository.deletedIdeas(in: $0).count } ?? 0) { name, color in
                 if let id { try repository.updateProject(id, name: name, colorToken: color) }
                 else { try repository.createProject(name: name, colorToken: color) }
                 route = nil
-            } onClose: { route = nil }
+            } onClose: { route = nil } onDelete: {
+                guard let id else { return }
+                try repository.deleteProjectKeepingIdeas(id)
+                route = nil
+                if path.last == id { path.removeLast() }
+            }
         case .about:
             AboutSheet { route = nil }
         case .export, .delete:

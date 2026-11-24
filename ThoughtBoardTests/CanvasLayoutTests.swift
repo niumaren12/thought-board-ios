@@ -31,18 +31,20 @@ final class CanvasLayoutTests: XCTestCase {
         XCTAssertEqual(Set(first.frames.keys), Set(second.frames.keys))
     }
 
-    /// 档位在同一会话内稳定，并覆盖四种常规尺寸和对应的中文预览。
-    func testIdeaCapacityUsesAllFourStableSeededSizes() {
+    /// 会话内保留同一外形与字档，并覆盖共享的八种外形及三个档位。
+    func testHomeAppearanceUsesSharedShapesAndThreeStableGrades() {
         let ids = fixture(ideas: 48, projects: 0).map(\.id)
-        let first = ids.map { IdeaBubbleSize(id: $0, seed: 41) }
-        XCTAssertEqual(Set(first), Set(IdeaBubbleSize.allCases))
-        XCTAssertEqual(first, ids.map { IdeaBubbleSize(id: $0, seed: 41) })
-        XCTAssertNotEqual(first, ids.map { IdeaBubbleSize(id: $0, seed: 42) })
+        let first = ids.map { CanvasAppearance(id: $0, seed: 41) }
+        XCTAssertEqual(Set(first.map(\.kind)), Set(CanvasShapeKind.allCases))
+        XCTAssertEqual(Set(first.map(\.grade)), Set(CanvasSizeGrade.allCases))
+        XCTAssertEqual(first, ids.map { CanvasAppearance(id: $0, seed: 41) })
+        XCTAssertNotEqual(first, ids.map { CanvasAppearance(id: $0, seed: 42) })
         let text = "今天下班以后记得买面包然后回家做饭"
-        for size in IdeaBubbleSize.allCases {
-            XCTAssertTrue((114...178).contains(size.bounds.width))
-            XCTAssertTrue((48...72).contains(size.bounds.height))
-            XCTAssertEqual(size.preview(text), String(text.prefix(size.rawValue)) + "…")
+        for (size, capacity) in zip(CanvasSizeGrade.allCases, [5, 8, 12]) {
+            XCTAssertTrue(CanvasShapeKind.allCases.allSatisfy { (44...156).contains($0.bounds(for: size).width) })
+            let drop = CanvasShapeKind.drop.bounds(for: size)
+            XCTAssertGreaterThan(drop.height, drop.width * 1.2)
+            XCTAssertEqual(size.preview(text), String(text.prefix(capacity)) + "…")
             XCTAssertEqual(size.preview("  买\n面包  "), "买 面包")
         }
     }
@@ -111,6 +113,33 @@ final class CanvasLayoutTests: XCTestCase {
         }
     }
 
+    /// 移除一批节点后，带有旧滚动位置的布局重新回到单屏。
+    func testOverflowReturnsToSingleScreenAfterRemoval() {
+        let geometry = CanvasGeometry(size: CGSize(width: 393, height: 435))
+        let items = fixture(ideas: 14, projects: 5)
+        let previous = CanvasLayoutEngine.scatter(items, geometry: geometry, seed: 14)
+        XCTAssertGreaterThan(previous.height, geometry.size.height)
+
+        let viewport = geometry.usableBounds(height: geometry.size.height)
+        let alreadyVisible = items.filter {
+            previous.frames[$0.id].map {
+                viewport.contains($0.insetBy(dx: -CanvasLayoutEngine.drift, dy: -CanvasLayoutEngine.drift))
+            } == true
+        }
+        let offscreen = items.filter { !alreadyVisible.contains($0) }
+        XCTAssertGreaterThanOrEqual(alreadyVisible.count, 2)
+        XCTAssertGreaterThanOrEqual(offscreen.count, 2)
+
+        let remaining = Array(alreadyVisible.prefix(2)) + Array(offscreen.prefix(2))
+        let compacted = CanvasLayoutEngine.reflow(remaining, geometry: geometry, previous: previous,
+                                                  preferredY: 180, scrollOffsetForExclusions: 180, seed: 14)
+        XCTAssertEqual(compacted.height, geometry.size.height)
+        check(compacted, items: remaining, geometry: geometry)
+        for item in alreadyVisible.prefix(2) {
+            XCTAssertEqual(compacted.frames[item.id], previous.frames[item.id])
+        }
+    }
+
     func testDropTargetAndHysteresis() {
         let id = UUID()
         let frames = [id: CGRect(x: 50, y: 50, width: 100, height: 100)]
@@ -123,8 +152,10 @@ final class CanvasLayoutTests: XCTestCase {
     private func fixture(ideas: Int, projects: Int) -> [CanvasItem] {
         (0..<(ideas + projects)).map { index in
             let id = UUID(uuidString: String(format: "00000000-0000-0000-0000-%012d", index))!
-            let sizes = IdeaBubbleSize.allCases
-            let size = index < ideas ? sizes[index % sizes.count].bounds : CGSize(width: 102, height: 102)
+            let styles = CanvasShapeKind.allCases
+            let grades = CanvasSizeGrade.allCases
+            let style = index < ideas ? styles[index % styles.count] : .circle
+            let size = style.bounds(for: grades[index % grades.count])
             return CanvasItem(id: id, size: size)
         }
     }

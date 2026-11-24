@@ -52,10 +52,10 @@ struct ThoughtBoardApp: App {
             let container = try BoardRepository.makeContainer(storeURL: testStoreURL)
             let opened = try BoardRepository(container: container)
             #if DEBUG && targetEnvironment(simulator)
-            if testStoreURL != nil,
-               ProcessInfo.processInfo.environment["THOUGHT_BOARD_UI_TEST_SAMPLE"] == "1",
+            if let sample = ProcessInfo.processInfo.environment["THOUGHT_BOARD_UI_TEST_SAMPLE"],
+               ["1", "locked-review"].contains(sample), testStoreURL != nil,
                opened.ideas.isEmpty, opened.projects.isEmpty {
-                try loadScreenshotSample(into: opened)
+                try loadScreenshotSample(into: opened, forLockedReview: sample == "locked-review")
             }
             #endif
             repository = opened
@@ -67,16 +67,25 @@ struct ThoughtBoardApp: App {
 
     #if DEBUG && targetEnvironment(simulator)
     /// 视觉验收使用独立的示例数据，冷启动时读取上一次写入的同一批记录。
-    private func loadScreenshotSample(into store: BoardRepository) throws {
+    private func loadScreenshotSample(into store: BoardRepository, forLockedReview: Bool) throws {
         let study = try store.createProject(name: "书房", colorToken: "terracotta")
-        let weekend = try store.createProject(name: "周末", colorToken: "sand")
+        let weekend = try store.createProject(name: "周末", colorToken: forLockedReview ? "softTerracotta" : "sand")
         for text in ["留一点空白", "下楼买一束花", "给朋友回一封信", "找个下午去看海", "记下今天那家好喝的咖啡店"] {
             try store.createIdea(text: text, source: .typed)
         }
-        for text in ["量一下书桌尺寸", "比较几家装修报价", "想要一盏暖一点的落地灯"] {
+        let studyNotes = forLockedReview
+            ? ["想要一盏暖一点的落地灯。", "比较几家装修报价。", "量一下书桌尺寸，\n看看窗边能不能放下小书架。"]
+            : ["量一下书桌尺寸", "比较几家装修报价", "想要一盏暖一点的落地灯"]
+        for text in studyNotes {
             try store.createIdea(text: text, source: .typed, projectID: study.id)
         }
         try store.createIdea(text: "去看展", source: .typed, projectID: weekend.id)
+        if forLockedReview {
+            let everyday = try store.createProject(name: "日常", colorToken: "clay")
+            try store.createIdea(text: "给家里买束花", source: .typed, projectID: everyday.id)
+            let deleted = try store.createIdea(text: "周末去看看木色的置物架。", source: .typed, projectID: study.id)
+            try store.softDeleteIdea(deleted.id)
+        }
     }
     #endif
 }

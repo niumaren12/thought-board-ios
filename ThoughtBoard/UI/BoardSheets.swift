@@ -141,22 +141,29 @@ struct ProjectEditSheet: View {
     let project: ProjectRecord?
     let count: Int
     let existingNames: [String]
+    let deletedCount: Int
     var onSave: (String, String) throws -> Void
     var onClose: () -> Void
+    var onDelete: (() throws -> Void)?
     @State private var name: String
     @State private var selectedColor: String
     @State private var confirmClosing = false
+    @State private var confirmingRemoval = false
+    @State private var showingRecoveryRequirement = false
     @State private var feedback: String?
     @FocusState private var focusName: Bool
     @Environment(\.colorSchemeContrast) private var contrast
 
-    init(project: ProjectRecord?, count: Int, existingNames: [String],
-         onSave: @escaping (String, String) throws -> Void, onClose: @escaping () -> Void) {
+    init(project: ProjectRecord?, count: Int, existingNames: [String], deletedCount: Int,
+         onSave: @escaping (String, String) throws -> Void, onClose: @escaping () -> Void,
+         onDelete: (() throws -> Void)?) {
         self.project = project
         self.count = count
         self.existingNames = existingNames
+        self.deletedCount = deletedCount
         self.onSave = onSave
         self.onClose = onClose
+        self.onDelete = onDelete
         _name = State(initialValue: project?.name ?? "")
         _selectedColor = State(initialValue: project?.colorToken ?? "clay")
     }
@@ -212,6 +219,9 @@ struct ProjectEditSheet: View {
                 SavePill(title: project == nil ? "保存项目" : "保存修改", disabled: trimmed.isEmpty,
                          expands: true, action: save)
                 .accessibilityIdentifier("save-project")
+                if let project, let onDelete {
+                    removalButton(for: project, action: onDelete)
+                }
             }
             .foregroundStyle(Cosmos.ink)
             .padding(22)
@@ -225,6 +235,33 @@ struct ProjectEditSheet: View {
             if !trimmed.isEmpty { Button("保存修改", action: save) }
             Button("放弃修改", role: .destructive, action: onClose)
             Button("继续编辑", role: .cancel) {}
+        }
+    }
+
+    /// 项目有软删除记录时先返回项目管理；其他情况才允许确认删除。
+    private func removalButton(for project: ProjectRecord, action: @escaping () throws -> Void) -> some View {
+        Button {
+            if deletedCount == 0 { confirmingRemoval = true }
+            else { showingRecoveryRequirement = true }
+        } label: {
+            Label("删除项目", systemImage: "trash").font(CosmosType.font(14))
+                .foregroundStyle(Cosmos.danger).frame(minHeight: 44)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("delete-project")
+        .alert("删除「\(project.name)」？", isPresented: $confirmingRemoval) {
+            Button("删除项目", role: .destructive) {
+                do { try action() } catch { feedback = error.localizedDescription }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("\(count) 个念头会移回画布，不会被删除。")
+        }
+        .alert("请先处理已删除念头", isPresented: $showingRecoveryRequirement) {
+            Button("回到项目", action: onClose)
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("这个项目还有 \(deletedCount) 个已删除念头，请先恢复或彻底删除后再删除项目。")
         }
     }
 

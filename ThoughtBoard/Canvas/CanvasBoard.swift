@@ -52,48 +52,26 @@ struct CanvasBoard: View {
     var body: some View {
         GeometryReader { proxy in
             let viewport = Self.geometry(for: proxy)
-            let geometry = viewport.translatedIntoContent(scrollY: settledScrollY)
-            let bubbleSizes = Dictionary(uniqueKeysWithValues: nodes.filter { !$0.isProject }.map {
-                ($0.id, IdeaBubbleSize(id: $0.id, seed: seed))
-            })
+            let styledNodes = nodes.map {
+                ($0.id, CanvasAppearance(id: $0.id, seed: seed))
+            }
+            let appearances = Dictionary(uniqueKeysWithValues: styledNodes)
             let motions = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, CanvasMotion(id: $0.id, seed: seed)) })
             let request = LayoutRequest(
-                items: nodes.map { item(for: $0.id, bubble: bubbleSizes[$0.id], geometry: geometry) },
-                geometry: geometry, seed: seed
+                items: styledNodes.map { item(for: $0.0, appearance: $0.1, geometry: viewport) },
+                geometry: viewport, scrollOffsetForExclusions: settledScrollY, seed: seed
             )
-            ScrollViewReader { reader in
-                ScrollView {
+            Group {
                 if nodes.isEmpty {
                     emptyCanvas(height: proxy.size.height)
+                } else if placement.height > viewport.size.height + 0.5 {
+                    overflowCanvas(geometry: viewport, appearances: appearances, motions: motions)
                 } else {
-                    ZStack(alignment: .topLeading) {
-                        Color.clear
-                        if let jump {
-                            VStack(spacing: 0) {
-                                Color.clear.frame(height: max(0, jump.y))
-                                Color.clear.frame(height: 1).id(jump.id)
-                            }
-                            .allowsHitTesting(false).accessibilityHidden(true)
-                        }
-                        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: paused)) { _ in
-                            layer(geometry: viewport, bubbles: bubbleSizes, motions: motions)
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    }
-                    .frame(width: proxy.size.width, height: max(proxy.size.height, placement.height))
+                    movingLayer(geometry: viewport, appearances: appearances, motions: motions)
+                        .frame(width: viewport.size.width, height: viewport.size.height, alignment: .topLeading)
+                        .clipped()
                 }
             }
-                .task(id: jump?.id) {
-                    guard let jump else { return }
-                    await Task.yield()
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.30)) {
-                        reader.scrollTo(jump.id, anchor: .center)
-                    }
-                }
-            }
-            .coordinateSpace(name: "cosmos-scroll")
-            .scrollIndicators(.hidden)
-            .background(alignment: .topLeading) { Color.clear.allowsHitTesting(false) }
             .task(id: request) { await arrange(request) }
             .task(id: feedback?.id) { await expireFeedback() }
             .onChange(of: viewport) { _, _ in cancelDrag() }
@@ -111,7 +89,50 @@ struct CanvasBoard: View {
                 updateClock(pausing: true)
             }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("idea-canvas")
+    }
+
+    /// 单屏放不下时暂用现有滚动方案。新版容量规则待静态走查后接入。
+    private func overflowCanvas(geometry: CanvasGeometry, appearances: [UUID: CanvasAppearance],
+                                motions: [UUID: CanvasMotion]) -> some View {
+        ScrollViewReader { reader in
+            ScrollView {
+                ZStack(alignment: .topLeading) {
+                    GeometryReader { proxy in
+                        Color.clear.preference(key: CanvasScrollOffset.self,
+                                               value: -proxy.frame(in: .named("cosmos-scroll")).minY)
+                    }.allowsHitTesting(false)
+                    if let jump {
+                        VStack(spacing: 0) {
+                            Color.clear.frame(height: max(0, jump.y))
+                            Color.clear.frame(height: 1).id(jump.id)
+                        }
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                    movingLayer(geometry: geometry, appearances: appearances, motions: motions)
+                }
+                .frame(width: geometry.size.width, height: placement.height, alignment: .topLeading)
+            }
+            .task(id: jump?.id) {
+                guard let jump else { return }
+                await Task.yield()
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.30)) {
+                    reader.scrollTo(jump.id, anchor: .center)
+                }
+            }
+        }
+        .coordinateSpace(name: "cosmos-scroll")
+        .scrollIndicators(.hidden)
+    }
+
+    /// 容量不同的容器复用同一画布渲染与拖拽时间轴。
+    private func movingLayer(geometry: CanvasGeometry, appearances: [UUID: CanvasAppearance],
+                             motions: [UUID: CanvasMotion]) -> some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: paused)) { _ in
+            layer(geometry: geometry, appearances: appearances, motions: motions)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     /// 从当前容器读取边界，避让系统提供的遮挡和折叠区域。
@@ -126,8 +147,9 @@ struct CanvasBoard: View {
             exclusions = exclusions.map { $0.intersection(bounds) }.filter { !$0.isEmpty && !$0.isNull }
         }
         return CanvasGeometry(size: proxy.size, exclusions: exclusions,
-                              top: insets.top + 16, bottom: insets.bottom + 16,
-                              leading: insets.leading + 22, trailing: insets.trailing + 22)
+                              top: insets.top + 6, bottom: insets.bottom + 6,
+                              leading: insets.leading + 10, trailing: insets.trailing + 10,
+                              clearance: 8)
     }
 
     private func emptyCanvas(height: CGFloat) -> some View {
@@ -149,36 +171,31 @@ struct CanvasBoard: View {
     }
 
     /// 尺寸只由档位、容器和动态字体决定，正文编辑不会触发布局计算。
-    private func item(for id: UUID, bubble: IdeaBubbleSize?, geometry: CanvasGeometry) -> CanvasItem {
+    private func item(for id: UUID, appearance: CanvasAppearance, geometry: CanvasGeometry) -> CanvasItem {
         let availableWidth = max(1, geometry.usableBounds(height: geometry.size.height).width - CanvasLayoutEngine.drift * 2)
-        guard let bubble else {
-            let diameter = min(102 * textScale, availableWidth)
-            return CanvasItem(id: id, size: CGSize(width: diameter, height: diameter))
-        }
-        let width = min(bubble.bounds.width * textScale, availableWidth)
-        let height = width < bubble.bounds.width * textScale
-            ? max(bubble.bounds.height, 64) * textScale : bubble.bounds.height * textScale
+        let widthScale = min(1, availableWidth / 340)
+        let basis = appearance.kind.bounds(for: appearance.grade)
+        let scaledWidth = min(basis.width * textScale, 156) * widthScale
+        let width = min(availableWidth, max(44, scaledWidth))
+        let height = max(44, basis.height * width / basis.width)
         return CanvasItem(id: id, size: CGSize(width: width, height: height))
     }
 
     /// 时间轴只更新当前视口附近的节点，并保留屏幕阅读器的完整顺序。
-    private func layer(geometry: CanvasGeometry, bubbles: [UUID: IdeaBubbleSize],
+    private func layer(geometry: CanvasGeometry, appearances: [UUID: CanvasAppearance],
                        motions: [UUID: CanvasMotion]) -> some View {
         let seconds = activeTime
         return ZStack(alignment: .topLeading) {
-            GeometryReader { reader in
-                Color.clear.preference(key: CanvasScrollOffset.self,
-                                       value: -reader.frame(in: .named("cosmos-scroll")).minY)
-            }.allowsHitTesting(false)
+            Color.clear.allowsHitTesting(false)
             ForEach(nodes) { node in
-                if let frame = placement.frames[node.id],
+                if let frame = placement.frames[node.id], let appearance = appearances[node.id],
                    voiceOver || drag?.id == node.id || frame.maxY >= scrollY - 100 &&
                     frame.minY <= scrollY + geometry.size.height + 100 {
                     let point = driftPoint(frame: frame, motion: motions[node.id], seconds: seconds)
                     let dragged = drag?.id == node.id
-                    nodeView(node, frame: frame, bubble: bubbles[node.id])
+                    nodeView(node, frame: frame, appearance: appearance)
                         .overlay {
-                            CanvasTouchTarget { event in
+                            CanvasTouchTarget(shape: CanvasNodeShape(kind: appearance.kind)) { event in
                                 handleTouch(event, on: node, geometry: geometry, motions: motions)
                             }
                             .accessibilityHidden(true)
@@ -195,7 +212,7 @@ struct CanvasBoard: View {
                 }
             }
             if let flight {
-                nodeView(flight.node, frame: flight.frame, bubble: flight.bubble)
+                nodeView(flight.node, frame: flight.frame, appearance: flight.appearance)
                     .scaleEffect(flightArrived && !reduceMotion ? 0.7 : 1)
                     .position(flightArrived && !reduceMotion ? flight.destination : flight.origin)
                     .opacity(flightArrived ? 0 : 0.95)
@@ -214,50 +231,59 @@ struct CanvasBoard: View {
     }
 
     /// 画布只显示预览，打开编辑和辅助功能时仍使用完整正文。
-    @ViewBuilder
-    private func nodeView(_ node: CanvasNode, frame: CGRect, bubble: IdeaBubbleSize?) -> some View {
-        if let color = node.color {
-            ZStack(alignment: .topTrailing) {
-                VStack(spacing: 5) {
-                    Text(node.text)
-                        .font(CosmosType.font(15))
-                        .lineLimit(2)
-                        .multilineTextAlignment(.center)
-                    Text(node.count.formatted()).font(CosmosType.font(12)).monospacedDigit()
-                }
-                .foregroundStyle(Cosmos.planetInk(color))
-                .padding(.horizontal, 12)
-                .frame(width: frame.width, height: frame.height)
-                .background(Cosmos.planet(color, increased: contrast == .increased), in: Circle())
-                .contentShape(Circle())
-                .overlay {
-                    if focusedProject == node.id {
-                        Circle().strokeBorder(Cosmos.accent.opacity(0.23), lineWidth: 1).padding(-11)
-                        Circle().strokeBorder(Cosmos.accent.opacity(0.12), lineWidth: 1).padding(-19)
+    private func nodeView(_ node: CanvasNode, frame: CGRect, appearance: CanvasAppearance) -> some View {
+        let shape = CanvasNodeShape(kind: appearance.kind)
+        let triangleProject = node.isProject && appearance.kind == .roundedTriangle
+        let textWidth = frame.width * (triangleProject ? 0.46 : shape.textWidthRatio)
+        let textOffset = frame.height * (triangleProject ? 0.20 : shape.textOffsetRatio)
+        return ZStack(alignment: .topTrailing) {
+            Group {
+                if node.isProject {
+                    VStack(spacing: 2) {
+                        Text(node.text)
+                            .font(CosmosType.font(15))
+                            .lineLimit(triangleProject ? 1 : 2)
+                        Text(node.count.formatted())
+                            .font(CosmosType.font(12))
+                            .monospacedDigit()
+                            .layoutPriority(1)
                     }
-                }
-                .scaleEffect(focusedProject == node.id && !reduceMotion ? 1.025 : 1)
-                if let feedback, feedback.projectID == node.id, feedback.remaining > 0 {
-                    PlusOne(reduceMotion: reduceMotion)
-                        .id(feedback.id)
-                        .offset(x: 6, y: -8)
-                        .accessibilityHidden(true)
+                    .foregroundStyle(Cosmos.surface)
+                } else {
+                    Text(appearance.grade.preview(node.text))
+                        .font(CosmosType.font(14))
+                        .foregroundStyle(Cosmos.ink)
+                        .lineLimit(frame.height >= 94 ? 3 : 2)
+                        .lineSpacing(1)
+                        .truncationMode(.tail)
                 }
             }
-        } else if let bubble {
-            let narrow = frame.width < bubble.bounds.width * textScale
-            Text(bubble.preview(node.text))
-                .font(CosmosType.font(14))
-                .foregroundStyle(Cosmos.ink)
-                .lineLimit(narrow ? 2 : bubble.lines)
-                .multilineTextAlignment(.center)
-                .lineSpacing(2)
-                .truncationMode(.tail)
-                .padding(.horizontal, min(18 * textScale, max(6, frame.width / 5)))
-                .frame(width: frame.width, height: frame.height)
-                .background(Cosmos.surface, in: Ellipse())
-                .overlay(Ellipse().strokeBorder(Cosmos.ink.opacity(0.08)))
-                .contentShape(Ellipse())
+            .multilineTextAlignment(.center)
+            .frame(width: textWidth)
+            .offset(y: textOffset)
+            .frame(width: frame.width, height: frame.height)
+            .background {
+                if let color = node.color {
+                    shape.fill(Cosmos.homeProjectFill(color, increased: contrast == .increased))
+                } else {
+                    shape.fill(Cosmos.surface)
+                    shape.stroke(Cosmos.thoughtStroke, lineWidth: 1)
+                }
+            }
+            .contentShape(shape)
+            .overlay {
+                if focusedProject == node.id {
+                    shape.stroke(Cosmos.accent.opacity(0.23), lineWidth: 1).padding(-11)
+                    shape.stroke(Cosmos.accent.opacity(0.12), lineWidth: 1).padding(-19)
+                }
+            }
+            .scaleEffect(focusedProject == node.id && !reduceMotion ? 1.025 : 1)
+            if let feedback, feedback.projectID == node.id, feedback.remaining > 0 {
+                PlusOne(reduceMotion: reduceMotion)
+                    .id(feedback.id)
+                    .offset(x: 6, y: -8)
+                    .accessibilityHidden(true)
+            }
         }
     }
 
@@ -293,7 +319,9 @@ struct CanvasBoard: View {
                     return CanvasLayoutEngine.scatter(request.items, geometry: request.geometry, seed: request.seed)
                 }
                 return CanvasLayoutEngine.reflow(request.items, geometry: request.geometry, previous: previous,
-                                                 preferredY: startY, seed: request.seed)
+                                                 preferredY: startY,
+                                                 scrollOffsetForExclusions: request.scrollOffsetForExclusions,
+                                                 seed: request.seed)
             }
             let result = await withTaskCancellationHandler {
                 await calculation.value
@@ -305,6 +333,14 @@ struct CanvasBoard: View {
             if !firstLayout, placement != previous { continue }
             placement = result
             previousSeed = request.seed
+            if result.height <= request.geometry.size.height + 0.5 {
+                scrollPause?.cancel()
+                scrolling = false
+                rawScrollY = 0
+                scrollY = 0
+                settledScrollY = 0
+                jump = nil
+            }
             if !firstLayout, !previous.frames.isEmpty,
                let added = request.items.first(where: { previous.frames[$0.id] == nil }),
                let frame = result.frames[added.id], frame.maxY > startY + request.geometry.size.height {
@@ -366,7 +402,7 @@ struct CanvasBoard: View {
                     feedback = DropFeedback(projectID: projectID)
                     flight = DropFlight(node: node, frame: frame, origin: finalPoint,
                                         destination: CGPoint(x: target.midX, y: target.midY),
-                                        bubble: IdeaBubbleSize(id: node.id, seed: seed))
+                                        appearance: CanvasAppearance(id: node.id, seed: seed))
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 }
                 return
@@ -401,7 +437,7 @@ struct CanvasBoard: View {
         drag = active
     }
 
-    /// 项目命中范围跟随当前显示的圆，而非布局的静态锚点。
+    /// 项目命中范围跟随当前显示的外形和位置。
     private func projectFrames(motions: [UUID: CanvasMotion]) -> [UUID: CGRect] {
         var frames: [UUID: CGRect] = [:]
         let seconds = activeTime
@@ -431,9 +467,91 @@ struct CanvasBoard: View {
     }
 }
 
+private struct CanvasNodeShape: Shape {
+    let kind: CanvasShapeKind
+
+    /// 以轮廓中部的实际宽度摆放文字，避开尖角和弧线。
+    var textWidthRatio: CGFloat {
+        switch kind {
+        case .roundedTriangle: 0.68
+        case .roundedHexagon: 0.74
+        case .circle, .drop: 0.80
+        case .oval, .capsule, .roundedRectangle, .roundedSquare: 0.84
+        }
+    }
+
+    /// 重心偏下的轮廓把标签下移到宽阔处。
+    var textOffsetRatio: CGFloat {
+        switch kind {
+        case .roundedTriangle: 0.15
+        case .drop: 0.09
+        default: 0
+        }
+    }
+
+    /// 在实际布局框内绘出外形。触摸命中复用同一条路径。
+    func path(in rect: CGRect) -> Path {
+        switch kind {
+        case .oval: Ellipse().path(in: rect)
+        case .circle: Circle().path(in: rect)
+        case .capsule: Capsule().path(in: rect)
+        case .roundedRectangle, .roundedSquare:
+            RoundedRectangle(cornerRadius: min(rect.width, rect.height) * 0.24, style: .continuous)
+                .path(in: rect)
+        case .roundedTriangle:
+            roundedPolygon([CGPoint(x: 0.5, y: 0), CGPoint(x: 1, y: 1), CGPoint(x: 0, y: 1)],
+                           rounding: 0.13, in: rect)
+        case .roundedHexagon:
+            roundedPolygon([
+                CGPoint(x: 0.25, y: 0), CGPoint(x: 0.75, y: 0), CGPoint(x: 1, y: 0.5),
+                CGPoint(x: 0.75, y: 1), CGPoint(x: 0.25, y: 1), CGPoint(x: 0, y: 0.5)
+            ], rounding: 0.13, in: rect)
+        case .drop: drop(in: rect)
+        }
+    }
+
+    /// 在每条边上留出同样比例的转角，再用二次曲线接起两条边。
+    private func roundedPolygon(_ vertices: [CGPoint], rounding: CGFloat, in rect: CGRect) -> Path {
+        func corner(_ vertex: CGPoint, toward neighbor: CGPoint) -> CGPoint {
+            let x = vertex.x + (neighbor.x - vertex.x) * rounding
+            let y = vertex.y + (neighbor.y - vertex.y) * rounding
+            return CGPoint(x: rect.minX + x * rect.width, y: rect.minY + y * rect.height)
+        }
+        return Path { path in
+            for index in vertices.indices {
+                let vertex = vertices[index]
+                let previous = vertices[(index + vertices.count - 1) % vertices.count]
+                let next = vertices[(index + 1) % vertices.count]
+                let start = corner(vertex, toward: previous)
+                let end = corner(vertex, toward: next)
+                if index == 0 { path.move(to: start) } else { path.addLine(to: start) }
+                path.addQuadCurve(to: end, control: corner(vertex, toward: vertex))
+            }
+            path.closeSubpath()
+        }
+    }
+
+    /// 水滴始终朝上，圆润的腹部比顶部尖端更低。
+    private func drop(in rect: CGRect) -> Path {
+        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: rect.minX + x * rect.width, y: rect.minY + y * rect.height)
+        }
+        return Path { path in
+            path.move(to: point(0.47, 0.02))
+            path.addQuadCurve(to: point(0.53, 0.02), control: point(0.5, 0))
+            path.addCurve(to: point(1, 0.58), control1: point(0.82, 0.16), control2: point(1, 0.32))
+            path.addCurve(to: point(0.5, 1), control1: point(1, 0.82), control2: point(0.77, 1))
+            path.addCurve(to: point(0, 0.58), control1: point(0.23, 1), control2: point(0, 0.82))
+            path.addCurve(to: point(0.47, 0.02), control1: point(0, 0.32), control2: point(0.18, 0.16))
+            path.closeSubpath()
+        }
+    }
+}
+
 private struct LayoutRequest: Equatable, Sendable {
     let items: [CanvasItem]
     let geometry: CanvasGeometry
+    let scrollOffsetForExclusions: CGFloat
     let seed: UInt64
 }
 
@@ -471,7 +589,7 @@ private struct DropFlight {
     let frame: CGRect
     let origin: CGPoint
     let destination: CGPoint
-    let bubble: IdeaBubbleSize
+    let appearance: CanvasAppearance
 }
 
 private enum CanvasTouchEvent {
@@ -479,16 +597,21 @@ private enum CanvasTouchEvent {
 }
 
 private struct CanvasTouchTarget: UIViewRepresentable {
+    let shape: CanvasNodeShape
     var action: (CanvasTouchEvent) -> Void
 
     /// 节点自己的 UIKit 命中区域兼容 iOS 17，并先于外层滚动画布识别。
     func makeUIView(context: Context) -> HitView { HitView() }
 
     /// 布局或动画改变节点后，手势使用本次渲染提供的最新状态。
-    func updateUIView(_ view: HitView, context: Context) { view.recognizer.action = action }
+    func updateUIView(_ view: HitView, context: Context) {
+        view.shape = shape
+        view.recognizer.action = action
+    }
 
     final class HitView: UIView {
         let recognizer = NodeRecognizer()
+        var shape = CanvasNodeShape(kind: .oval)
 
         /// 只安装节点手势，辅助功能由 SwiftUI 节点提供。
         init() {
@@ -499,12 +622,9 @@ private struct CanvasTouchTarget: UIViewRepresentable {
 
         required init?(coder: NSCoder) { nil }
 
-        /// 只有椭圆或正圆内接收触控，外部空白交给 ScrollView。
+        /// 外形外的空白继续交给画布，临时滚动容器仍可从空白处拖动。
         override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-            guard bounds.width > 0, bounds.height > 0 else { return false }
-            let x = (point.x - bounds.midX) / (bounds.width / 2)
-            let y = (point.y - bounds.midY) / (bounds.height / 2)
-            return x * x + y * y <= 1
+            bounds.contains(point) && shape.path(in: bounds).contains(point)
         }
     }
 

@@ -13,6 +13,7 @@ struct CanvasGeometry: Equatable, Sendable {
     var bottom: CGFloat = 16
     var leading: CGFloat = 22
     var trailing: CGFloat = 22
+    var clearance: CGFloat = CanvasLayoutEngine.clearance
 
     /// 滚动后将视口提供的遮挡矩形换算成内容坐标。
     func translatedIntoContent(scrollY: CGFloat) -> Self {
@@ -34,32 +35,17 @@ struct CanvasPlacement: Equatable, Sendable {
     var height: CGFloat
 }
 
-enum IdeaBubbleSize: Int, CaseIterable, Sendable {
-    case five = 5, eight = 8, ten = 10, fifteen = 15
+enum CanvasSizeGrade: Int, CaseIterable, Sendable {
+    case small, medium, large
 
-    /// 由会话种子和节点 ID 选形状，编辑文字时沿用原来的尺寸和字数。
-    init(id: UUID, seed: UInt64) {
-        var random = LayoutRandom(id: id, seed: seed)
-        self = Self.allCases[Int(random.next() % UInt64(Self.allCases.count))]
-    }
-
-    /// 普通字号下为汉字及尾部省略号保留空间。
-    var bounds: CGSize {
-        switch self {
-        case .five: CGSize(width: 122, height: 48)
-        case .eight: CGSize(width: 168, height: 54)
-        case .ten: CGSize(width: 134, height: 66)
-        case .fifteen: CGSize(width: 178, height: 72)
-        }
-    }
-
-    /// 普通字号下的小容量气泡用一行，较大的气泡允许折成两行。
-    var lines: Int { self == .five || self == .eight ? 1 : 2 }
-
-    /// 画布预览折叠空白。汉字与组合字符均按完整字符截取。
+    /// 折叠预览空白，按完整字符截取。编辑入口继续使用原文。
     func preview(_ text: String) -> String {
         var result = ""
-        var remaining = rawValue
+        var remaining = switch self {
+        case .small: 5
+        case .medium: 8
+        case .large: 12
+        }
         var pendingSpace = false
         for character in text {
             if character.isWhitespace {
@@ -73,6 +59,40 @@ enum IdeaBubbleSize: Int, CaseIterable, Sendable {
             pendingSpace = false
         }
         return result
+    }
+}
+
+enum CanvasShapeKind: CaseIterable, Sendable {
+    case oval, roundedRectangle, roundedTriangle, capsule, circle, roundedSquare, roundedHexagon, drop
+
+    /// 各外形的三个基础尺寸，文字在外形内部排版。
+    func bounds(for grade: CanvasSizeGrade) -> CGSize {
+        let dimensions: [(CGFloat, CGFloat)] = switch self {
+        case .oval: [(94, 58), (126, 68), (156, 74)]
+        case .roundedRectangle: [(102, 54), (128, 68), (150, 84)]
+        case .roundedTriangle: [(94, 87), (109, 99), (126, 115)]
+        case .capsule: [(114, 50), (132, 58), (151, 66)]
+        case .circle: [(88, 88), (100, 100), (113, 113)]
+        case .roundedSquare: [(88, 88), (104, 104), (116, 116)]
+        case .roundedHexagon: [(92, 80), (106, 94), (124, 106)]
+        case .drop: [(78, 104), (108, 136), (116, 147)]
+        }
+        let (width, height) = dimensions[grade.rawValue]
+        return CGSize(width: width, height: height)
+    }
+}
+
+struct CanvasAppearance: Equatable, Sendable {
+    let kind: CanvasShapeKind
+    let grade: CanvasSizeGrade
+
+    /// 念头和项目按同一规则抽取外形和尺寸，正文、名称与计数均不参与。
+    init(id: UUID, seed: UInt64) {
+        var random = LayoutRandom(id: id, seed: seed)
+        let kinds = CanvasShapeKind.allCases
+        let grades = CanvasSizeGrade.allCases
+        kind = kinds[Int(random.next() % UInt64(kinds.count))]
+        grade = grades[Int(random.next() % UInt64(grades.count))]
     }
 }
 
@@ -109,7 +129,7 @@ enum CanvasLayoutEngine {
         let bounds = geometry.usableBounds(height: geometry.size.height)
         let floorHeight = items.reduce(CGFloat.zero) { total, item in
             let size = sizeFitting(item.size, bounds: bounds)
-            return total + (size.width + clearance * 2) * (size.height + clearance * 2)
+            return total + (size.width + geometry.clearance * 2) * (size.height + geometry.clearance * 2)
         } / bounds.width
         var height = max(geometry.size.height, floorHeight * 1.12 + geometry.top + geometry.bottom)
         for expansion in 0..<4 {
@@ -128,16 +148,36 @@ enum CanvasLayoutEngine {
 
     /// 尺寸变化时优先保留合法节点，再就近挪动遮挡或越界的节点。
     static func reflow(_ items: [CanvasItem], geometry: CanvasGeometry, previous: CanvasPlacement,
-                       preferredY: CGFloat = 0, seed: UInt64 = 0) -> CanvasPlacement {
+                       preferredY: CGFloat = 0, scrollOffsetForExclusions: CGFloat = 0,
+                       seed: UInt64 = 0) -> CanvasPlacement {
         let viewportHeight = max(geometry.size.height, geometry.top + geometry.bottom + 24)
-        var height = max(viewportHeight, previous.height)
+        if previous.height > viewportHeight,
+           let singleScreen = relocate(items, geometry: geometry, previous: previous, height: viewportHeight,
+                                       preferredY: 0, seed: seed, allowsOverflow: false) {
+            return singleScreen
+        }
+        let overflowGeometry = previous.height > viewportHeight
+            ? geometry.translatedIntoContent(scrollY: scrollOffsetForExclusions)
+            : geometry
+        return relocate(items, geometry: overflowGeometry, previous: previous,
+                        height: max(viewportHeight, previous.height), preferredY: preferredY,
+                        seed: seed, allowsOverflow: true) ?? previous
+    }
+
+    /// 在同一个种子下保留合法位置，只为余下节点寻找同一视口内的空位。
+    private static func relocate(_ items: [CanvasItem], geometry: CanvasGeometry, previous: CanvasPlacement,
+                                 height initialHeight: CGFloat, preferredY: CGFloat, seed: UInt64,
+                                 allowsOverflow: Bool) -> CanvasPlacement? {
+        let viewportHeight = max(geometry.size.height, geometry.top + geometry.bottom + 24)
+        var height = initialHeight
         let bounds = geometry.usableBounds(height: height)
         var frames: [UUID: CGRect] = [:]
         var remaining: [CanvasItem] = []
         for item in items {
             let size = sizeFitting(item.size, bounds: bounds)
             if let old = previous.frames[item.id], size == old.size,
-               canPlace(old, within: bounds, excluding: geometry.exclusions, around: frames.values) {
+               canPlace(old, within: bounds, excluding: geometry.exclusions,
+                        around: frames.values, clearance: geometry.clearance) {
                 frames[item.id] = old
             } else {
                 remaining.append(.init(id: item.id, size: size))
@@ -145,7 +185,7 @@ enum CanvasLayoutEngine {
         }
 
         for item in remaining {
-            if Task.isCancelled { return previous }
+            if Task.isCancelled { return nil }
             if let old = previous.frames[item.id],
                let candidate = closestFrame(for: item.size, near: center(old), geometry: geometry,
                                             height: height, frames: frames) {
@@ -157,23 +197,24 @@ enum CanvasLayoutEngine {
             let visible = currentBounds.intersection(geometry.usableBounds(height: viewportHeight)
                 .offsetBy(dx: 0, dy: preferredY))
             if let candidate = sampleFrame(size: item.size, in: visible, excluding: geometry.exclusions,
-                                           around: frames.values, random: &random)
+                                           around: frames.values, clearance: geometry.clearance, random: &random)
                 ?? (visible == currentBounds ? nil : sampleFrame(size: item.size, in: currentBounds,
-                    excluding: geometry.exclusions, around: frames.values, random: &random)) {
+                    excluding: geometry.exclusions, around: frames.values,
+                    clearance: geometry.clearance, random: &random)) {
                 frames[item.id] = candidate
                 continue
             }
+            guard allowsOverflow else { return nil }
             // 从最后一个障碍向下加一段空间，横向位置依旧由种子决定。
             let lastFrame = frames.values.map(\.maxY).max() ?? geometry.top
             let lastExclusion = geometry.exclusions.map(\.maxY).max() ?? geometry.top
-            let top = max(lastFrame + clearance * 2 + 1, lastExclusion + drift + 1, geometry.top + drift)
+            let top = max(lastFrame + geometry.clearance * 2 + 1, lastExclusion + drift + 1, geometry.top + drift)
             let freeWidth = max(0, currentBounds.width - item.size.width - drift * 2)
             let candidate = CGRect(x: currentBounds.minX + drift + freeWidth * random.fraction(),
                                    y: top + 24 * random.fraction(), width: item.size.width, height: item.size.height)
             frames[item.id] = candidate
             height = max(height, candidate.maxY + geometry.bottom + drift)
         }
-        // 删除节点后保持本次会话中的滚动锚点。
         return CanvasPlacement(frames: frames, height: height)
     }
 
@@ -187,14 +228,15 @@ enum CanvasLayoutEngine {
                             height: placement.height, frames: otherFrames, radius: 56)
     }
 
-    /// 输入与项目圆同在画布坐标系里，按归一化中心距离选择唯一下落目标。
+    /// 输入与项目同在画布坐标系里，按两个方向的归一化距离选择下落目标。
     static func target(at point: CGPoint, projects: [UUID], frames: [UUID: CGRect],
                        current: UUID? = nil) -> UUID? {
         projects.compactMap { id -> (UUID, CGFloat)? in
             guard let frame = frames[id] else { return nil }
-            let radius = min(frame.width, frame.height) / 2 + 10
-            let distance = hypot(frame.midX - point.x, frame.midY - point.y)
-            return distance <= radius + (id == current ? 12 : 0) ? (id, distance / radius) : nil
+            let margin: CGFloat = id == current ? 22 : 10
+            let distance = hypot((frame.midX - point.x) / (frame.width / 2 + margin),
+                                 (frame.midY - point.y) / (frame.height / 2 + margin))
+            return distance <= 1 ? (id, distance) : nil
         }.min { $0.1 < $1.1 }?.0
     }
 
@@ -213,7 +255,8 @@ enum CanvasLayoutEngine {
             let size = sizeFitting(item.size, bounds: bounds)
             guard !Task.isCancelled,
                   let found = sampleFrame(size: size, in: bounds, excluding: geometry.exclusions,
-                                          around: frames.values, random: &random) else { return nil }
+                                          around: frames.values, clearance: geometry.clearance,
+                                          random: &random) else { return nil }
             frames[item.id] = found
         }
         return CanvasPlacement(frames: frames, height: height)
@@ -222,7 +265,7 @@ enum CanvasLayoutEngine {
     /// 每个节点最多尝试四百次，再由上层尝试新一轮或扩展画布。
     private static func sampleFrame(size: CGSize, in bounds: CGRect, excluding obstacles: [CGRect],
                                     around others: Dictionary<UUID, CGRect>.Values,
-                                    random: inout LayoutRandom) -> CGRect? {
+                                    clearance: CGFloat, random: inout LayoutRandom) -> CGRect? {
         guard !bounds.isNull else { return nil }
         let xRange = bounds.width - size.width - drift * 2
         let yRange = bounds.height - size.height - drift * 2
@@ -231,7 +274,9 @@ enum CanvasLayoutEngine {
             let trial = CGRect(x: bounds.minX + drift + xRange * random.fraction(),
                                y: bounds.minY + drift + yRange * random.fraction(),
                                width: size.width, height: size.height)
-            if canPlace(trial, within: bounds, excluding: obstacles, around: others) { return trial }
+            if canPlace(trial, within: bounds, excluding: obstacles, around: others, clearance: clearance) {
+                return trial
+            }
         }
         return nil
     }
@@ -244,7 +289,8 @@ enum CanvasLayoutEngine {
             y: min(max(point.y, bounds.minY + size.height / 2 + drift), bounds.maxY - size.height / 2 - drift)
         )
         let original = centered(size, at: point)
-        if canPlace(original, within: bounds, excluding: geometry.exclusions, around: frames.values) {
+        if canPlace(original, within: bounds, excluding: geometry.exclusions,
+                    around: frames.values, clearance: geometry.clearance) {
             return original
         }
         for step in stride(from: CGFloat(8), through: radius, by: 8) {
@@ -252,7 +298,8 @@ enum CanvasLayoutEngine {
                 let angle = CGFloat(direction) * .pi / 6
                 let nearby = CGPoint(x: point.x + step * cos(angle), y: point.y + step * sin(angle))
                 let trial = centered(size, at: nearby)
-                if canPlace(trial, within: bounds, excluding: geometry.exclusions, around: frames.values) {
+                if canPlace(trial, within: bounds, excluding: geometry.exclusions,
+                            around: frames.values, clearance: geometry.clearance) {
                     return trial
                 }
             }
@@ -261,7 +308,7 @@ enum CanvasLayoutEngine {
     }
 
     private static func canPlace(_ frame: CGRect, within bounds: CGRect, excluding obstacles: [CGRect],
-                                 around others: Dictionary<UUID, CGRect>.Values) -> Bool {
+                                 around others: Dictionary<UUID, CGRect>.Values, clearance: CGFloat) -> Bool {
         let motionFrame = frame.insetBy(dx: -drift, dy: -drift)
         guard bounds.contains(motionFrame), !obstacles.contains(where: motionFrame.intersects) else { return false }
         let padded = frame.insetBy(dx: -clearance, dy: -clearance)

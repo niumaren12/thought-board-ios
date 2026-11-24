@@ -9,6 +9,7 @@ enum Cosmos {
     static let secondary = color(0x8C827A)
     static let placeholder = color(0x958A80)
     static let line = color(0xE9E1D7)
+    static let thoughtStroke = color(0xE3D9CD)
     static let accent = color(0xA66A4D)
     static let clayInk = color(0x574237)
     static let sandInk = color(0x625043)
@@ -40,6 +41,20 @@ enum Cosmos {
 
     static func planetInk(_ token: String) -> Color {
         token == "terracotta" ? surface : (token == "sand" ? sandInk : clayInk)
+    }
+
+    /// 首页统一使用暖色实心轮廓，保留已存的项目色值给编辑和详情。
+    static func homeProjectFill(_ token: String, increased: Bool) -> Color {
+        if increased { return accessibleAccent }
+        return switch token {
+        case "terracotta": accent
+        case "softTerracotta": color(0xC48A6E)
+        case "taupe": color(0x9D7966)
+        case "sage": color(0xAB7B62)
+        case "slate": color(0x986F63)
+        case "sand": color(0xBB866C)
+        default: color(0xB5795C)
+        }
     }
 }
 

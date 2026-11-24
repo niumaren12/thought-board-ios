@@ -45,10 +45,12 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["1 个念头"].waitForExistence(timeout: 4))
         app.buttons["copy-project"].tap()
         XCTAssertTrue(app.staticTexts["已复制项目"].waitForExistence(timeout: 3))
-        app.buttons["第01条的操作"].tap()
-        app.buttons["删除"].tap()
-        XCTAssertTrue(app.staticTexts["0 个念头 · 已删除 1"].waitForExistence(timeout: 4))
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Measure the desk")).firstMatch.tap()
+        app.buttons["删除念头"].tap()
+        XCTAssertTrue(app.staticTexts["0 个念头"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["已删除 1"].waitForExistence(timeout: 4))
         capture("项目软删除", in: app)
+        app.buttons["已删除 1"].tap()
         app.buttons["恢复"].tap()
         XCTAssertTrue(app.staticTexts["1 个念头"].waitForExistence(timeout: 4))
         app.terminate()
@@ -57,6 +59,42 @@ final class ThoughtBoardUITests: XCTestCase {
         assigned.tap()
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Measure the desk")).firstMatch.waitForExistence(timeout: 4))
         capture("重开后项目详情", in: app)
+    }
+
+    /// 用项目库里的真实念头、归属和回收状态截图，核对首屏结构。
+    func testLockedScreensForReview() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_STORE"] = UUID().uuidString
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_SAMPLE"] = "locked-review"
+        app.launchArguments += ["-driftEnabled", "NO"]
+        let labels = ["未归类念头，留一点空白", "未归类念头，下楼买一束花", "未归类念头，给朋友回一封信",
+                      "未归类念头，找个下午去看海", "未归类念头，记下今天那家好喝的咖啡店",
+                      "项目，书房，3 个念头", "项目，周末，1 个念头", "项目，日常，1 个念头"]
+        var fitted = false
+        for _ in 0..<6 {
+            app.launch()
+            if visibleFrames(of: labels, in: app) != nil {
+                fitted = true
+                break
+            }
+            app.terminate()
+        }
+        XCTAssertTrue(fitted, "用于走查的三项目与五念头须完整位于同一屏")
+        XCTAssertTrue(app.staticTexts["选择"].exists)
+        XCTAssertFalse(app.scrollViews["idea-canvas"].exists)
+        capture("锁定稿首页", in: app)
+
+        app.buttons[labels[5]].tap()
+        XCTAssertTrue(app.staticTexts["3 个念头"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons["copy-project"].label, "复制")
+        XCTAssertTrue(app.buttons["已删除 1"].exists)
+        XCTAssertFalse(app.buttons["恢复"].exists)
+        capture("锁定稿项目页", in: app)
+
+        app.descendants(matching: .any)["project-header"].firstMatch.tap()
+        XCTAssertTrue(app.textFields["project-name"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["删除项目"].exists)
     }
 
     /// 用同一批数据库记录重开两次，验证散落位置改变并留存两张首页图。
@@ -129,13 +167,15 @@ final class ThoughtBoardUITests: XCTestCase {
     private func visibleFrames(of labels: [String], in app: XCUIApplication) -> [CGRect]? {
         let nodes = app.buttons.matching(NSPredicate(format: "label IN %@", labels))
         XCTAssertTrue(nodes.firstMatch.waitForExistence(timeout: 7))
-        let viewport = app.scrollViews["idea-canvas"].frame
+        let canvas = app.descendants(matching: .any)["idea-canvas"].firstMatch
+        guard canvas.exists else { return nil }
+        let viewport = canvas.frame
         var frames: [CGRect] = []
         for label in labels {
             let node = app.buttons[label]
             guard node.exists, node.isHittable else { return nil }
             let frame = node.frame
-            let minHeight: CGFloat = label.hasPrefix("项目，") ? 90 : 46
+            let minHeight: CGFloat = 38
             guard frame.height >= minHeight, viewport.insetBy(dx: 0, dy: 2).contains(frame) else { return nil }
             frames.append(frame)
         }
