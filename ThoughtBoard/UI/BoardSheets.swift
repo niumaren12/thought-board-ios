@@ -5,73 +5,137 @@ struct IdeaEditSheet: View {
     let idea: IdeaRecord
     let projects: [ProjectRecord]
     var onSave: (String, UUID?) throws -> Void
-    var onDelete: () throws -> Void
     var onClose: () -> Void
 
-    @State private var text: String
+    @State private var capture: VoiceCaptureState
+    @State private var editor = IdeaEditorHandle()
     @State private var selected: UUID?
     @State private var confirmClosing = false
     @State private var feedback: String?
     @State private var showingProjects = false
     @State private var copiedText: String?
-    @FocusState private var keyboard: Bool
+    @State private var composing = false
+    @State private var compositionRevision = 0
+    @State private var operationsHeight: CGFloat = 0
+    @State private var detent = PresentationDetent.height(582)
+    @ScaledMetric(relativeTo: .body) private var projectRowHeight: CGFloat = 44
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(idea: IdeaRecord, projects: [ProjectRecord], onSave: @escaping (String, UUID?) throws -> Void,
-         onDelete: @escaping () throws -> Void, onClose: @escaping () -> Void) {
+         onClose: @escaping () -> Void) {
         self.idea = idea
         self.projects = projects
         self.onSave = onSave
-        self.onDelete = onDelete
         self.onClose = onClose
-        _text = State(initialValue: idea.text)
+        _capture = State(initialValue: VoiceCaptureState(projectID: idea.projectID, service: makeSpeechCaptureService(),
+                                                        file: nil, initialText: idea.text))
         _selected = State(initialValue: idea.projectID)
     }
 
+    private var text: String { capture.draft.text }
     private var dirty: Bool { idea.text != text || idea.projectID != selected }
     private var blank: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 21) {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 13) {
                 HStack {
                     Text("这个念头").font(CosmosType.font(22, medium: true))
+                        .onTapGesture { editor.view?.resignFirstResponder() }
+                        .accessibilityIdentifier("idea-editor-title")
                     Spacer()
-                    SavePill(title: "完成", disabled: blank, action: save)
+                    SavePill(title: "完成", disabled: blank || capture.isCapturing, action: save)
                 }
                 Text(idea.createdAt.formatted(date: .abbreviated, time: .omitted) + " · " +
                      (idea.source == .speech ? "语音记录" : "文字记录"))
                     .font(CosmosType.font(12)).foregroundStyle(Cosmos.secondary)
-                TextEditor(text: $text)
-                    .font(CosmosType.font(18))
-                    .lineSpacing(6)
-                    .scrollContentBackground(.hidden)
-                    .padding(12)
-                    .frame(minHeight: 144)
+            }
+            GeometryReader { available in
+                // GeometryReader 位于页头和麦克风之间，键盘变化后重新分配剩余空间。
+                let height = max(0, available.size.height - 8)
+                let controls = min(operationsHeight, max(0, height - 52))
+                let maximum = max(0, height - controls)
+                let projectRows = available.size.height >= 290 ? 2 : 1
+                VStack(alignment: .leading, spacing: 8) {
+                    IdeaBodyEditor(capture: capture, handle: editor, draftText: text,
+                                   maxHeight: maximum, compositionRevision: compositionRevision,
+                                   onComposition: { marked in
+                        composing = marked
+                        if marked { compositionRevision &+= 1 }
+                    }, onFocus: {
+                        if detent != .large { detent = .large }
+                    }, onOverflow: {
+                        if detent != .large { detent = .large }
+                    })
+                    .frame(width: available.size.width)
                     .background(Cosmos.canvas, in: RoundedRectangle(cornerRadius: 20))
-                    .focused($keyboard)
-                    .accessibilityLabel("念头原文")
-                    .accessibilityIdentifier("idea-editor")
-                VStack(alignment: .leading, spacing: 9) {
-                    Text("放进一个项目").font(CosmosType.font(13)).foregroundStyle(Cosmos.secondary)
-                    ScrollView(.horizontal) {
-                        HStack(spacing: 7) {
-                            ForEach(projects) { project in
-                                projectChip(project)
-                            }
-                        }
-                    }.scrollIndicators(.hidden)
-                    if projects.count > 4 {
-                        Button("更多项目") { showingProjects.toggle() }
-                            .font(CosmosType.font(13))
-                        if showingProjects {
-                            ForEach(projects) { project in projectChip(project) }
-                        }
+                    .clipShape(RoundedRectangle(cornerRadius: 20))
+                    ScrollView {
+                        editorOperations(projectRows: projectRows)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { operationsHeight = $0 }
                     }
-                    Text(selectionLabel).font(CosmosType.font(12)).foregroundStyle(Cosmos.secondary)
-                        .accessibilityValue(selectionLabel)
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(height: controls)
                 }
-                if let feedback { Text(feedback).font(CosmosType.font(13)).foregroundStyle(Cosmos.danger) }
-                if blank { Text("写一点内容再保存").font(CosmosType.font(12)).foregroundStyle(Cosmos.secondary) }
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: text)
+            }
+        }
+        .foregroundStyle(Cosmos.ink)
+        .padding(.horizontal, 22)
+        .padding(.top, 22)
+        .safeAreaInset(edge: .bottom, spacing: 0) { voiceFooter }
+        .presentationDetents([.height(582), .large], selection: $detent)
+        .presentationContentInteraction(.scrolls)
+        .presentationDragIndicator(.visible)
+        .presentationBackground(Cosmos.surface)
+        .modifier(VoiceCaptureLifecycle(capture: capture))
+        .onDisappear { capture.leave() }
+        .interactiveDismissDisabled(dirty || composing || capture.isCapturing)
+        .confirmationDialog("保存这个念头的修改？", isPresented: $confirmClosing, titleVisibility: .visible) {
+            if !blank && !capture.isCapturing { Button("保存修改", action: save) }
+            Button("放弃修改", role: .destructive, action: onClose)
+            Button("继续编辑", role: .cancel) {}
+        }
+    }
+
+    /// 归属、复制及关闭保留在输入框下方，展开更多项目时在有限区域内滚动。
+    private func editorOperations(projectRows: Int) -> some View {
+        let pickerHeight = projects.count > 4 && projectRows == 2 ? projectRowHeight * 2 + 7 : projectRowHeight
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("放进一个项目").font(CosmosType.font(13)).foregroundStyle(Cosmos.secondary)
+                Spacer()
+                if projects.count > 4 {
+                    Button(showingProjects ? "收起项目" : "更多项目") { showingProjects.toggle() }
+                        .font(CosmosType.font(13))
+                        .frame(minHeight: 44)
+                }
+            }
+            if !projects.isEmpty {
+                Group {
+                    if showingProjects {
+                        ScrollView {
+                            ProjectChipFlow { ForEach(projects, content: projectChip) }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .scrollBounceBehavior(.basedOnSize)
+                    } else {
+                        ScrollView(.horizontal) {
+                            HStack(spacing: 7) { ForEach(projects, content: projectChip) }
+                                .frame(height: pickerHeight, alignment: .topLeading)
+                        }
+                        .scrollIndicators(.hidden)
+                    }
+                }
+                .frame(height: pickerHeight, alignment: .topLeading)
+                .accessibilityIdentifier("idea-project-viewport")
+            }
+            Text(selectionLabel).font(CosmosType.font(12)).foregroundStyle(Cosmos.secondary)
+                .accessibilityValue(selectionLabel)
+            if let feedback { Text(feedback).font(CosmosType.font(13)).foregroundStyle(Cosmos.danger) }
+            if blank { Text("写一点内容再保存").font(CosmosType.font(12)).foregroundStyle(Cosmos.secondary) }
+            HStack {
                 Button {
                     UIPasteboard.general.string = text
                     copiedText = text
@@ -79,39 +143,47 @@ struct IdeaEditSheet: View {
                     let copied = copiedText == text
                     Label(copied ? "已复制念头" : "复制念头", systemImage: copied ? "checkmark" : "doc.on.doc")
                         .font(CosmosType.font(14)).foregroundStyle(Cosmos.accessibleInk).frame(minHeight: 44)
-                }.buttonStyle(.plain).disabled(blank)
-                    .accessibilityIdentifier("copy-idea")
-                Button {
-                    do { try onDelete() } catch { feedback = error.localizedDescription }
-                } label: {
-                    Label("删除念头", systemImage: "trash").font(CosmosType.font(14))
-                        .foregroundStyle(Cosmos.danger).frame(minHeight: 44)
-                }.buttonStyle(.plain)
-                if dirty {
-                    Button("关闭编辑") { confirmClosing = true }.font(CosmosType.font(13))
+                }
+                .buttonStyle(.plain).disabled(blank)
+                .accessibilityIdentifier("copy-idea")
+                Spacer()
+                if dirty || composing || capture.isCapturing {
+                    Button("关闭编辑", action: requestClose).font(CosmosType.font(13))
                         .frame(minHeight: 44)
                 }
             }
-            .foregroundStyle(Cosmos.ink)
-            .padding(22)
         }
-        .scrollDismissesKeyboard(.interactively)
-        .presentationDetents([.height(582), .large])
-        .presentationDragIndicator(.visible)
-        .presentationBackground(Cosmos.surface)
-        .interactiveDismissDisabled(dirty)
-        .confirmationDialog("保存这个念头的修改？", isPresented: $confirmClosing, titleVisibility: .visible) {
-            if !blank { Button("保存修改", action: save) }
-            Button("放弃修改", role: .destructive, action: onClose)
-            Button("继续编辑", role: .cancel) {}
+    }
+
+    /// 键盘和底部指示条之上居中放置麦克风，正文由外层滚动区避让。
+    private var voiceFooter: some View {
+        VStack(spacing: 5) {
+            if let status = capture.inlineStatus {
+                Text(status).font(CosmosType.font(12)).foregroundStyle(Cosmos.accessibleInk)
+                    .accessibilityIdentifier("voice-status")
+            }
+            InlineVoiceButton(capture: capture, size: 72, identifier: "idea-edit-voice", onPress: press)
         }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+        .background(Cosmos.surface)
+    }
+
+    /// 关闭时先收尾录音并保留已收到的文字，再检查是否需要放弃确认。
+    private func requestClose() {
+        capture.interrupted()
+        editor.commitComposition(to: capture)
+        editor.view?.resignFirstResponder()
+        if dirty { confirmClosing = true }
+        else { onClose() }
     }
 
     private var selectionLabel: String {
         let name = projects.first { $0.id == selected }?.name
-        return name.map { "将归入「\($0)」" } ?? "留在画布"
+        return name.map { "将归入「\($0)」" } ?? "未归类"
     }
 
+    /// 再点已选项目时取消归类，状态随正文一同在点完成后提交。
     private func projectChip(_ project: ProjectRecord) -> some View {
         let chosen = selected == project.id
         return Button {
@@ -124,43 +196,208 @@ struct IdeaEditSheet: View {
             }
             .foregroundStyle(Cosmos.ink)
             .padding(.horizontal, 12)
-            .frame(minHeight: 44)
+            .frame(minHeight: projectRowHeight)
             .background(Cosmos.surface, in: Capsule())
             .overlay(Capsule().strokeBorder(chosen ? Cosmos.accent.opacity(0.45) : Cosmos.line))
-        }.buttonStyle(.plain).accessibilityAddTraits(chosen ? .isSelected : [])
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+        .accessibilityIdentifier("idea-project-option")
     }
 
     /// 只在你点完成后提交正文和归属。
     private func save() {
+        guard !capture.isCapturing else { return }
+        editor.commitComposition(to: capture)
         guard !blank else { return }
         do { try onSave(text, selected) } catch { feedback = error.localizedDescription }
+    }
+    private func press(_ event: VoicePressEvent) {
+        var selection: NSRange?
+        if event == .began || (event == .accessibilityActivate && !capture.accessibilityRecording) {
+            editor.commitComposition(to: capture)
+            selection = editor.view?.selectedRange
+        }
+        capture.press(event, selection: selection)
+    }
+}
+
+/// 使用胶囊的原始宽度排版，当前行放不下时从下一行左端继续。
+private struct ProjectChipFlow: Layout {
+    private let spacing: CGFloat = 7
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? .greatestFiniteMagnitude
+        let frames = frames(for: subviews, width: width)
+        return CGSize(width: proposal.width ?? frames.map(\.maxX).max() ?? 0,
+                      height: frames.last?.maxY ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (view, frame) in zip(subviews, frames(for: subviews, width: bounds.width)) {
+            view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                       anchor: .topLeading, proposal: ProposedViewSize(frame.size))
+        }
+    }
+
+    private func frames(for subviews: Subviews, width: CGFloat) -> [CGRect] {
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        return subviews.map { view in
+            let size = view.sizeThatFits(ProposedViewSize(width: width, height: nil))
+            if x > 0, x + size.width > width {
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            let frame = CGRect(origin: CGPoint(x: x, y: y), size: size)
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+            return frame
+        }
+    }
+}
+
+@MainActor
+private final class IdeaEditorHandle {
+    weak var view: UITextView?
+
+    func commitComposition(to capture: VoiceCaptureState) {
+        guard let view else { return }
+        if view.markedTextRange != nil { view.unmarkText() }
+        capture.updateText(view.text)
+    }
+}
+
+private struct IdeaBodyEditor: UIViewRepresentable {
+    let capture: VoiceCaptureState
+    let handle: IdeaEditorHandle
+    let draftText: String
+    let maxHeight: CGFloat
+    let compositionRevision: Int
+    let onComposition: (Bool) -> Void
+    let onFocus: () -> Void
+    let onOverflow: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(capture: capture, onComposition: onComposition, onFocus: onFocus)
+    }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.backgroundColor = .clear
+        view.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        view.alwaysBounceVertical = false
+        view.keyboardDismissMode = .interactive
+        view.showsHorizontalScrollIndicator = false
+        view.textColor = UIColor(Cosmos.ink)
+        view.tintColor = UIColor(Cosmos.accent)
+        view.adjustsFontForContentSizeCategory = true
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        view.accessibilityLabel = "念头原文"
+        view.accessibilityIdentifier = "idea-editor"
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = 6
+        let font = UIFontMetrics(forTextStyle: .body)
+            .scaledFont(for: UIFont(name: CosmosType.regular, size: 18) ?? .systemFont(ofSize: 18))
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: font, .foregroundColor: UIColor(Cosmos.ink), .paragraphStyle: style
+        ]
+        view.attributedText = NSAttributedString(string: capture.draft.text, attributes: attributes)
+        view.typingAttributes = attributes
+        view.selectedRange = NSRange(location: view.text.utf16.count, length: 0)
+        view.delegate = context.coordinator
+        handle.view = view
+        return view
+    }
+
+    /// 用原生排版测量全文，保留键盘组合中的字形，超过可用高度后使用原生内滚动。
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width > 0 else { return nil }
+        let measured = ceil(uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+        if measured > maxHeight + 2, maxHeight > 0 {
+            DispatchQueue.main.async(execute: onOverflow)
+        }
+        return CGSize(width: width, height: min(max(52, measured), maxHeight))
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        _ = compositionRevision // 未提交的组合输入也会触发重新测高。
+        guard view.markedTextRange == nil, view.text != draftText else { return }
+        let attributes = view.typingAttributes
+        let selection = view.selectedRange
+        let text = draftText
+        view.attributedText = NSAttributedString(string: text, attributes: attributes)
+        view.typingAttributes = attributes
+        let length = text.utf16.count
+        let location = min(capture.dictatedCaret ?? selection.location, length)
+        view.selectedRange = NSRange(location: location,
+                                     length: capture.dictatedCaret == nil ? min(selection.length, length - location) : 0)
+        view.scrollRangeToVisible(view.selectedRange)
+        if capture.dictatedCaret != nil {
+            DispatchQueue.main.async { [weak view] in
+                guard let view else { return }
+                view.scrollRangeToVisible(view.selectedRange)
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        let capture: VoiceCaptureState
+        let onComposition: (Bool) -> Void
+        let onFocus: () -> Void
+
+        init(capture: VoiceCaptureState, onComposition: @escaping (Bool) -> Void, onFocus: @escaping () -> Void) {
+            self.capture = capture
+            self.onComposition = onComposition
+            self.onFocus = onFocus
+        }
+
+        func textViewShouldBeginEditing(_ textView: UITextView) -> Bool { !capture.isCapturing }
+
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            DispatchQueue.main.async(execute: onFocus)
+        }
+
+        /// 当前原生输入焦点保持，转写期间临时保护原选区。
+        func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            !capture.isCapturing
+        }
+
+        func textViewDidChange(_ textView: UITextView) {
+            let composing = textView.markedTextRange != nil
+            onComposition(composing)
+            if !composing { capture.updateText(textView.text) }
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
+            onComposition(false)
+        }
     }
 }
 
 struct ProjectEditSheet: View {
     let project: ProjectRecord?
-    let count: Int
     let existingNames: [String]
-    let deletedCount: Int
+    let deletion: ProjectDeletion?
     var onSave: (String, String) throws -> Void
     var onClose: () -> Void
-    var onDelete: (() throws -> Void)?
+    var onDelete: (ProjectDeletion) throws -> Void
     @State private var name: String
     @State private var selectedColor: String
     @State private var confirmClosing = false
-    @State private var confirmingRemoval = false
-    @State private var showingRecoveryRequirement = false
+    @State private var pendingDeletion: ProjectDeletion?
     @State private var feedback: String?
     @FocusState private var focusName: Bool
     @Environment(\.colorSchemeContrast) private var contrast
 
-    init(project: ProjectRecord?, count: Int, existingNames: [String], deletedCount: Int,
+    init(project: ProjectRecord?, existingNames: [String], deletion: ProjectDeletion?,
          onSave: @escaping (String, String) throws -> Void, onClose: @escaping () -> Void,
-         onDelete: (() throws -> Void)?) {
+         onDelete: @escaping (ProjectDeletion) throws -> Void) {
         self.project = project
-        self.count = count
         self.existingNames = existingNames
-        self.deletedCount = deletedCount
+        self.deletion = deletion
         self.onSave = onSave
         self.onClose = onClose
         self.onDelete = onDelete
@@ -200,37 +437,31 @@ struct ProjectEditSheet: View {
                         ForEach(Cosmos.palette + (selectedColor == "sand" ? ["sand"] : []), id: \.self, content: swatch)
                     }
                 }
-                VStack(spacing: 6) {
-                    VStack(spacing: 5) {
-                        Text(trimmed.isEmpty ? "项目" : trimmed)
-                            .font(CosmosType.font(15)).multilineTextAlignment(.center).lineLimit(2)
-                        Text(count.formatted()).font(CosmosType.font(12)).monospacedDigit()
-                    }
-                    .padding(.horizontal, 12)
-                    .foregroundStyle(Cosmos.planetInk(selectedColor))
-                    .frame(width: 103, height: 103)
-                    .background(Cosmos.planet(selectedColor, increased: contrast == .increased), in: Circle())
-                    .accessibilityElement(children: .combine)
-                    Text("取个短名，让它轻轻停住。")
-                        .font(CosmosType.font(12)).foregroundStyle(Cosmos.secondary)
-                }
-                .frame(maxWidth: .infinity)
                 if let feedback { Text(feedback).font(CosmosType.font(13)).foregroundStyle(Cosmos.danger) }
                 SavePill(title: project == nil ? "保存项目" : "保存修改", disabled: trimmed.isEmpty,
                          expands: true, action: save)
                 .accessibilityIdentifier("save-project")
-                if let project, let onDelete {
-                    removalButton(for: project, action: onDelete)
-                }
             }
             .foregroundStyle(Cosmos.ink)
             .padding(22)
         }
         .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let deletion {
+                removalButton(for: deletion)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 8)
+                    .background(Cosmos.surface)
+            }
+        }
         .presentationDetents([.height(650), .large])
         .presentationDragIndicator(.visible)
         .presentationBackground(Cosmos.surface)
         .interactiveDismissDisabled(dirty)
+        .projectDeletionAlert($pendingDeletion) { request in
+            do { try onDelete(request) } catch { feedback = error.localizedDescription }
+        }
         .confirmationDialog("保存项目修改？", isPresented: $confirmClosing, titleVisibility: .visible) {
             if !trimmed.isEmpty { Button("保存修改", action: save) }
             Button("放弃修改", role: .destructive, action: onClose)
@@ -238,31 +469,18 @@ struct ProjectEditSheet: View {
         }
     }
 
-    /// 项目有软删除记录时先返回项目管理；其他情况才允许确认删除。
-    private func removalButton(for project: ProjectRecord, action: @escaping () throws -> Void) -> some View {
+    /// 项目编辑表单保留原有入口，使用与首页和详情相同的确认。
+    private func removalButton(for request: ProjectDeletion) -> some View {
         Button {
-            if deletedCount == 0 { confirmingRemoval = true }
-            else { showingRecoveryRequirement = true }
+            focusName = false
+            pendingDeletion = request
         } label: {
             Label("删除项目", systemImage: "trash").font(CosmosType.font(14))
                 .foregroundStyle(Cosmos.danger).frame(minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("delete-project")
-        .alert("删除「\(project.name)」？", isPresented: $confirmingRemoval) {
-            Button("删除项目", role: .destructive) {
-                do { try action() } catch { feedback = error.localizedDescription }
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("\(count) 个念头会移回画布，不会被删除。")
-        }
-        .alert("请先处理已删除念头", isPresented: $showingRecoveryRequirement) {
-            Button("回到项目", action: onClose)
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("这个项目还有 \(deletedCount) 个已删除念头，请先恢复或彻底删除后再删除项目。")
-        }
     }
 
     private func swatch(_ token: String) -> some View {
@@ -295,110 +513,330 @@ struct ProjectEditSheet: View {
 }
 
 enum LocalMenuAction {
-    case close, openIdea(UUID), openProject(UUID), newProject, export, about
+    case close, openProject(UUID), deleteProject(UUID), newProject, trash, export, about
 }
 
-struct LocalMenuSheet: View {
+struct LocalMenuDrawer: View {
     let repository: BoardRepository
-    @Binding var driftEnabled: Bool
+    let deletionError: String?
     let action: (LocalMenuAction) -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
-    @State private var showsUnassigned = false
+    @State private var reveal: ProjectSwipeReveal?
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 15) {
+        let counts = Dictionary(grouping: repository.ideas.filter { $0.deletedAt == nil }, by: \.projectID)
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("我的小宇宙").font(CosmosType.font(22, medium: true))
+                        .accessibilityAddTraits(.isHeader)
                     Spacer()
                     RoundControl(icon: "xmark", label: "关闭") { action(.close) }
+                        .accessibilityIdentifier("menu-close")
                 }
                 Text("只在这台 iPhone，慢慢收集。")
-                    .font(CosmosType.font(13)).foregroundStyle(contrast == .increased ? Cosmos.accessibleInk : Cosmos.secondary)
-                unassignedSection
-                Divider().overlay(Cosmos.line)
-                ForEach(repository.projects) { project in
-                    Button { action(.openProject(project.id)) } label: {
-                        HStack {
-                            Circle().fill(Cosmos.planet(project.colorToken)).frame(width: 30, height: 30)
-                            Text(project.name)
-                            Spacer()
-                            Text(repository.activeIdeas(in: project.id).count.formatted()).monospacedDigit()
-                                .foregroundStyle(Cosmos.secondary)
-                        }.frame(minHeight: 44).contentShape(Rectangle())
-                    }.accessibilityLabel("\(project.name)，\(repository.activeIdeas(in: project.id).count) 个念头")
-                }
-                Button { action(.newProject) } label: {
-                    Label("新建项目", systemImage: "plus").foregroundStyle(Cosmos.accent).frame(minHeight: 44)
-                }.accessibilityIdentifier("new-project")
-                Divider().overlay(Cosmos.line)
-                Text("本机设置").font(CosmosType.font(12)).foregroundStyle(Cosmos.secondary)
-                menuRow("本机数据导出") { action(.export) }
-                Toggle("轻柔漂浮", isOn: Binding(get: { driftEnabled && !reduceMotion }, set: { driftEnabled = $0 }))
-                    .disabled(reduceMotion).tint(Cosmos.accent).frame(minHeight: 44)
-                if reduceMotion {
-                    Text("已遵循系统减少动态效果")
-                        .font(CosmosType.font(12)).foregroundStyle(Cosmos.secondary)
-                }
-                menuRow("关于") { action(.about) }
+                    .font(CosmosType.font(13)).foregroundStyle(secondary)
             }
-            .buttonStyle(.plain)
-            .font(CosmosType.font(15))
-            .foregroundStyle(Cosmos.ink)
-            .padding(22)
-        }
-        .presentationDetents([.large])
-        .presentationDragIndicator(.visible)
-        .presentationBackground(Cosmos.surface)
-    }
-
-    /// 复用菜单原有入口浏览全部未归类念头，首屏放不下的记录也能直接打开。
-    private var unassignedSection: some View {
-        let ideas = repository.unassigned
-        return VStack(alignment: .leading, spacing: 4) {
-            Button {
-                if ideas.isEmpty { action(.close) } else { showsUnassigned.toggle() }
-            } label: {
-                HStack {
-                    Ellipse().stroke(Cosmos.secondary).frame(width: 15, height: 10)
-                    Text("未归类念头")
-                    Spacer()
-                    Text(ideas.count.formatted()).monospacedDigit().foregroundStyle(Cosmos.secondary)
-                }
-                .padding(.horizontal, 14).frame(minHeight: 52)
-                .background(Cosmos.canvas, in: RoundedRectangle(cornerRadius: 14))
-            }
-            .accessibilityIdentifier("open-unassigned")
-            .accessibilityValue(showsUnassigned ? "已展开" : "已收起")
-            if showsUnassigned {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(ideas) { item in
-                        Button { action(.openIdea(item.id)) } label: {
-                            Text(item.text)
-                                .lineLimit(2)
-                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                                .padding(.horizontal, 14)
-                                .contentShape(Rectangle())
+            .contentShape(Rectangle())
+            .simultaneousGesture(closeSwipe)
+            Divider().overlay(Cosmos.line)
+            GeometryReader { viewport in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        ForEach(repository.projects) { project in
+                            projectRow(project, count: counts[project.id]?.count ?? 0)
                         }
-                        .accessibilityLabel("未归类念头，\(item.text)")
+                        Button { action(.newProject) } label: {
+                            Label("新建项目", systemImage: "plus").foregroundStyle(Cosmos.accent).frame(minHeight: 44)
+                        }
+                        .accessibilityIdentifier("new-project")
+                    }
+                    .frame(maxWidth: .infinity, minHeight: viewport.size.height, alignment: .topLeading)
+                    .background {
+                        Color.clear.contentShape(Rectangle()).gesture(closeSwipe)
                     }
                 }
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("unassigned-ideas")
+                .scrollBounceBehavior(.basedOnSize)
+                .accessibilityIdentifier("drawer-projects")
             }
+            VStack(alignment: .leading, spacing: 2) {
+                Divider().overlay(Cosmos.line)
+                menuRow("项目回收站", count: repository.deletedProjects.count) { action(.trash) }
+                    .accessibilityIdentifier("menu-project-trash")
+                if let deletionError {
+                    Text(deletionError).font(CosmosType.font(13)).foregroundStyle(Cosmos.danger)
+                }
+                Divider().overlay(Cosmos.line)
+                Text("本机设置").font(CosmosType.font(12)).foregroundStyle(secondary)
+                    .padding(.top, 8)
+                menuRow("本机数据导出") { action(.export) }
+                menuRow("关于") { action(.about) }
+            }
+        }
+        .buttonStyle(.plain)
+        .font(CosmosType.font(15))
+        .foregroundStyle(Cosmos.ink)
+        .padding(.horizontal, 22)
+        .padding(.vertical, 10)
+        .background(Cosmos.surface)
+    }
+
+    private var secondary: Color { contrast == .increased ? Cosmos.accessibleInk : Cosmos.secondary }
+
+    private var closeSwipe: some Gesture {
+        DragGesture(minimumDistance: 16).onEnded { gesture in
+            let movement = gesture.translation
+            guard movement.width < -52, -movement.width > abs(movement.height) * 1.25 else { return }
+            action(.close)
         }
     }
 
-    private func menuRow(_ name: String, action: @escaping () -> Void) -> some View {
+    /// 项目行复用轻字滑动。删除只打开与详情页共用的确认。
+    private func projectRow(_ project: ProjectRecord, count: Int) -> some View {
+        ProjectSwipeRow(
+            id: project.id, reveal: $reveal, rightSwipe: nil,
+            leftSwipe: .init(title: "删除", identifier: "menu-swipe-delete", width: 54,
+                             ink: Cosmos.danger, tracking: 0, action: { action(.deleteProject(project.id)) }),
+            animatesReveal: false
+        ) {
+            Button {
+                if reveal != nil { reveal = nil }
+                else { action(.openProject(project.id)) }
+            } label: {
+                HStack(spacing: 10) {
+                    Circle().fill(Cosmos.planet(project.colorToken)).frame(width: 12, height: 12)
+                    Text(project.name).lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(count.formatted()).monospacedDigit().foregroundStyle(secondary)
+                }
+                .frame(minHeight: 44)
+                .background(Cosmos.surface)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel(project.name)
+            .accessibilityValue("\(count) 个念头")
+            .accessibilityIdentifier("menu-project-row")
+            .accessibilityAction(named: "显示删除") { reveal = .init(rowID: project.id, direction: .left) }
+        }
+    }
+
+    private func menuRow(_ name: String, count: Int? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack {
                 Text(name)
                 Spacer()
+                if let count { Text(count.formatted()).monospacedDigit().foregroundStyle(secondary) }
                 Image(systemName: "chevron.right").foregroundStyle(Cosmos.secondary)
             }
             .frame(minHeight: 44).contentShape(Rectangle())
         }
+        .accessibilityLabel(name)
+        .accessibilityValue(count.map { "\($0) 个项目" } ?? "")
+    }
+}
+
+/// 回收站只显示已删除项目，恢复与彻底删除复用轻字滑动。
+struct ProjectTrash: View {
+    let repository: BoardRepository
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.displayScale) private var displayScale
+    @State private var reveal: ProjectSwipeReveal?
+    @State private var confirmation: Removal?
+    @State private var feedback: String?
+
+    private enum Removal {
+        case project(ProjectRecord), all
+
+        var title: String {
+            switch self {
+            case .project: "彻底删除项目？"
+            case .all: "清空回收站？"
+            }
+        }
+
+        var message: String {
+            switch self {
+            case .project(let project): "将永久删除「\(project.name)」及其中所有念头，且无法恢复。"
+            case .all: "将永久删除回收站内的全部项目及其念头，且无法恢复。"
+            }
+        }
+
+        var button: String {
+            switch self {
+            case .project: "彻底删除"
+            case .all: "清空回收站"
+            }
+        }
+    }
+
+    var body: some View {
+        let projects = repository.deletedProjects
+        let counts = Dictionary(grouping: repository.ideas, by: \.projectID)
+        VStack(spacing: 0) {
+            header(hasProjects: !projects.isEmpty)
+            if projects.isEmpty {
+                Text("回收站是空的")
+                    .font(CosmosType.font(15))
+                    .foregroundStyle(Cosmos.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityIdentifier("trash-empty")
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(projects) { project in
+                            projectRow(project, count: counts[project.id]?.count ?? 0)
+                        }
+                    }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .accessibilityIdentifier("trash-project-list")
+            }
+            if let feedback { QuietNotice(text: feedback) }
+        }
+        .background(Cosmos.canvas.ignoresSafeArea())
+        .toolbar(.hidden, for: .navigationBar)
+        .alert(confirmation?.title ?? "", isPresented: Binding(
+            get: { confirmation != nil },
+            set: { if !$0 { confirmation = nil } }
+        ), presenting: confirmation) { removal in
+            Button(removal.button, role: .destructive) {
+                apply {
+                    switch removal {
+                    case .project(let project): try repository.permanentlyDeleteProject(project.id)
+                    case .all: try repository.emptyProjectTrash()
+                    }
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { removal in
+            Text(removal.message)
+        }
+    }
+
+    /// 标题居中，有内容时才显示清空入口。
+    private func header(hasProjects: Bool) -> some View {
+        ZStack {
+            Text("项目回收站")
+                .font(CosmosType.font(22, medium: true))
+                .foregroundStyle(Cosmos.ink)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("trash-title")
+            HStack {
+                RoundControl(icon: "chevron.left", label: "返回") { dismiss() }
+                    .accessibilityIdentifier("trash-back")
+                Spacer()
+                if hasProjects {
+                    Menu {
+                        Button("清空回收站", role: .destructive) {
+                            reveal = nil
+                            confirmation = .all
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis").font(.system(size: 19, weight: .medium))
+                            .foregroundStyle(Cosmos.ink)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("回收站操作")
+                    .accessibilityIdentifier("trash-actions")
+                }
+            }
+        }
+        .frame(minHeight: 56)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+    }
+
+    /// 摘要包括项目内的全部念头，点行只收回已露出的操作。
+    private func projectRow(_ project: ProjectRecord, count: Int) -> some View {
+        let date = project.deletedAt?.formatted(.dateTime.month().day().locale(Locale(identifier: "zh_CN"))) ?? ""
+        let detail = "\(count) 个念头 · 删除于 \(date)"
+        return ProjectSwipeRow(
+            id: project.id, reveal: $reveal,
+            rightSwipe: .init(title: "恢复", identifier: "trash-restore", width: 54,
+                              ink: Cosmos.color(0x5F6E62), tracking: 0,
+                              action: { apply { try repository.restoreProject(project.id) } }),
+            leftSwipe: .init(title: "彻底删除", identifier: "trash-purge", width: 68,
+                             ink: Cosmos.danger, fontSize: 12, tracking: 0,
+                             action: { confirmation = .project(project) }),
+            animatesReveal: false
+        ) {
+            HStack(spacing: 12) {
+                Circle().fill(Cosmos.planet(project.colorToken)).frame(width: 12, height: 12)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(project.name).font(CosmosType.font(17)).foregroundStyle(Cosmos.ink)
+                    Text(detail).font(CosmosType.font(12)).foregroundStyle(Cosmos.secondary)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            .background(Cosmos.surface)
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(Cosmos.line).frame(height: 1 / displayScale).allowsHitTesting(false)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { reveal = nil }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(project.name)
+            .accessibilityValue(detail)
+            .accessibilityIdentifier("trash-project-row")
+            .accessibilityAction(named: "显示恢复") { reveal = .init(rowID: project.id, direction: .right) }
+            .accessibilityAction(named: "显示彻底删除") { reveal = .init(rowID: project.id, direction: .left) }
+        }
+    }
+
+    /// 仓库保存失败时保留原列表，在当前页面显示错误。
+    private func apply(_ operation: () throws -> Void) {
+        feedback = nil
+        do { try operation() }
+        catch { feedback = error.localizedDescription }
+    }
+}
+
+/// 首页行的归类动作只提交选中的项目，关闭选择时仍保持原归属。
+struct IdeaProjectPicker: View {
+    let projects: [ProjectRecord]
+    let onClose: () -> Void
+    let onSelect: (ProjectRecord) throws -> Void
+    @State private var feedback: String?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("归类到项目").font(CosmosType.font(22, medium: true))
+                    Spacer()
+                    RoundControl(icon: "xmark", label: "关闭", action: onClose)
+                }
+                if projects.isEmpty {
+                    Text("还没有项目。").foregroundStyle(Cosmos.secondary)
+                }
+                ForEach(projects) { project in
+                    Button {
+                        do { try onSelect(project) } catch { feedback = error.localizedDescription }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Circle().fill(Cosmos.planet(project.colorToken)).frame(width: 12, height: 12)
+                            Text(project.name)
+                            Spacer()
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("classify-project")
+                }
+                if let feedback { Text(feedback).foregroundStyle(Cosmos.danger) }
+            }
+            .padding(22)
+        }
+        .buttonStyle(.plain)
+        .font(CosmosType.font(15))
+        .foregroundStyle(Cosmos.ink)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(Cosmos.surface)
     }
 }
 
@@ -451,5 +889,21 @@ struct SavePill: View {
                 .background(contrast == .increased ? Cosmos.accessibleAccent : Cosmos.accent, in: Capsule())
                 .opacity(disabled ? 0.50 : 1)
         }.buttonStyle(.plain).disabled(disabled)
+    }
+}
+
+
+extension View {
+    /// 各入口共用同一组确认文案，取消只关闭弹窗。
+    func projectDeletionAlert(_ request: Binding<ProjectDeletion?>, onConfirm: @escaping (ProjectDeletion) -> Void) -> some View {
+        alert("删除项目？", isPresented: Binding(
+            get: { request.wrappedValue != nil },
+            set: { if !$0 { request.wrappedValue = nil } }
+        ), presenting: request.wrappedValue) { item in
+            Button("移入回收站", role: .destructive) { onConfirm(item) }
+            Button("取消", role: .cancel) {}
+        } message: { item in
+            Text(item.message)
+        }
     }
 }

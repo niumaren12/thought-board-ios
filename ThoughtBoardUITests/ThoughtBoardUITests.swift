@@ -1,120 +1,1201 @@
 import XCTest
 
 final class ThoughtBoardUITests: XCTestCase {
-    /// 在隔离存储里验证从快记到归类、软删除、恢复和进程重开的完整链路。
-    func testTypeDragDeleteRestoreAndReopen() {
+    /// 核对首页空态、卡片样式、两侧轻字动作和末卡避让。
+    func testHomeListScreensAndSingleSwipe() {
         continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_STORE"] = UUID().uuidString
-        app.launchArguments += ["-driftEnabled", "NO"]
-        app.launch()
-        XCTAssertTrue(app.staticTexts["念头来了，就留住它。"].waitForExistence(timeout: 8))
-        let input = app.descendants(matching: .any)["idea-input"].firstMatch
-        input.tap()
-        input.typeText("Measure the desk")
-        capture("首页文字快记", in: app)
-        app.descendants(matching: .any)["save-text"].firstMatch.tap()
-        let idea = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Measure the desk")).firstMatch
-        XCTAssertTrue(idea.waitForExistence(timeout: 4))
-        app.buttons["home-menu"].tap()
-        XCTAssertTrue(app.buttons["new-project"].waitForExistence(timeout: 3))
-        capture("本机菜单", in: app)
-        app.buttons["new-project"].tap()
-        let projectName = app.textFields["project-name"]
-        XCTAssertTrue(projectName.waitForExistence(timeout: 4))
-        capture("新建项目", in: app)
-        projectName.tap()
-        projectName.typeText("Study")
-        app.buttons["save-project"].tap()
-        let project = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "项目，Study")).firstMatch
-        XCTAssertTrue(project.waitForExistence(timeout: 5))
-        XCTAssertTrue(project.label.contains("0 个念头"))
-        capture("首页项目和念头", in: app)
-        idea.tap()
+        let app = launchList()
+        let greeting = app.staticTexts["home-greeting"]
+        let mic = app.buttons["capture-voice"]
+        let send = app.buttons["save-text"]
+        XCTAssertTrue(greeting.waitForExistence(timeout: 6))
+        XCTAssertTrue(mic.waitForExistence(timeout: 4))
+        XCTAssertEqual(greeting.label, "今天脑子又冒什么泡？")
+        XCTAssertEqual(greeting.frame.midX, app.frame.midX, accuracy: 0.5)
+        XCTAssertEqual(mic.frame.width, 58, accuracy: 0.5)
+        XCTAssertEqual(mic.frame.height, 58, accuracy: 0.5)
+        XCTAssertGreaterThanOrEqual(send.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(send.frame.height, 44)
+        XCTAssertFalse(send.isEnabled)
+        XCTAssertTrue(app.textViews["idea-input"].exists)
+        XCTAssertTrue(app.buttons["home-new-project"].isHittable)
+        XCTAssertFalse(app.buttons["new-project"].exists)
+        XCTAssertFalse(app.buttons["选择"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["idea-canvas"].exists)
+        XCTAssertEqual(homeProjects(app).count, 0)
+        XCTAssertEqual(homeIdeas(app).count, 0)
+        XCTAssertFalse(app.buttons["home-toggle-projects"].exists)
+        capture("01-首页空态", in: app)
+
+        relaunch(app, sample: "home-notes")
+        let first = homeIdeas(app).firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 6))
+        XCTAssertEqual(homeIdeas(app).count, 4)
+        let projects = homeProjects(app)
+        XCTAssertEqual(projects.allElementsBoundByIndex.map(\.label), ["周日计划", "旅行准备", "书房", "日常"])
+        let create = app.buttons["home-new-project"]
+        XCTAssertGreaterThanOrEqual(create.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(create.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(create.frame.minY, greeting.frame.maxY)
+        XCTAssertEqual(projects.element(boundBy: 1).frame.minX - projects.firstMatch.frame.maxX, 10, accuracy: 1)
+        XCTAssertEqual(projects.element(boundBy: 2).frame.minY - projects.firstMatch.frame.maxY, 10, accuracy: 1)
+        XCTAssertEqual(projects.firstMatch.frame.minX, 20, accuracy: 1)
+        XCTAssertEqual(projects.element(boundBy: 1).frame.maxX, app.frame.maxX - 20, accuracy: 1)
+        XCTAssertGreaterThan(app.staticTexts["home-unassigned-heading"].frame.minY, projects.element(boundBy: 2).frame.maxY)
+        XCTAssertEqual(first.frame.minX, 20, accuracy: 1)
+        XCTAssertEqual(first.frame.maxX, app.frame.maxX - 20, accuracy: 1)
+        XCTAssertEqual(homeIdeas(app).element(boundBy: 1).frame.minY - first.frame.maxY, 12, accuracy: 1)
+        capture("02-首页正常态", in: app)
+        let second = homeIdeas(app).element(boundBy: 1)
+        let secondLabel = second.label
+        first.swipeLeft()
+        let delete = app.buttons["home-swipe-delete"]
+        XCTAssertTrue(delete.waitForExistence(timeout: 4))
+        XCTAssertEqual(delete.frame.width, 54, accuracy: 1)
+        XCTAssertFalse(app.textViews["idea-editor"].exists)
+        XCTAssertEqual(homeIdeas(app).count, 4)
+        capture("03-首页左滑轻字", in: app)
+        second.swipeLeft()
+        XCTAssertEqual(app.buttons.matching(identifier: "home-swipe-delete").count, 1)
+        XCTAssertEqual(delete.frame.midY, second.frame.midY, accuracy: 1)
+        delete.tap()
+        XCTAssertFalse(app.buttons[secondLabel].exists)
+        XCTAssertEqual(homeIdeas(app).count, 3)
+        app.buttons["撤销"].tap()
+        XCTAssertTrue(app.buttons[secondLabel].waitForExistence(timeout: 4))
+
+        first.swipeRight()
+        XCTAssertFalse(app.buttons["menu-close"].exists)
+        let classify = app.buttons["home-swipe-classify"]
+        XCTAssertTrue(classify.waitForExistence(timeout: 4))
+        capture("04-首页右滑轻字", in: app)
+        classify.tap()
+        XCTAssertTrue(app.staticTexts["归类到项目"].waitForExistence(timeout: 4))
+        named(app.buttons.matching(identifier: "classify-project"), "书房").tap()
+        XCTAssertEqual(homeIdeas(app).count, 3)
+        XCTAssertTrue(homeIdeas(app).firstMatch.label.contains("周末去旧书店"))
+        homeIdeas(app).firstMatch.tap()
         XCTAssertTrue(app.textViews["idea-editor"].waitForExistence(timeout: 4))
-        app.buttons["copy-idea"].tap()
-        XCTAssertEqual(app.buttons["copy-idea"].label, "已复制念头")
-        capture("念头编辑", in: app)
+        XCTAssertTrue(app.buttons["完成"].exists)
+        XCTAssertFalse(app.buttons["删除念头"].exists)
         app.buttons["完成"].tap()
-        XCTAssertTrue(idea.waitForExistence(timeout: 4))
-        idea.press(forDuration: 0.01, thenDragTo: project, withVelocity: .slow, thenHoldForDuration: 0.23)
-        let assigned = app.buttons.matching(NSPredicate(format: "label == %@", "项目，Study，1 个念头")).firstMatch
-        XCTAssertTrue(assigned.waitForExistence(timeout: 4))
-        XCTAssertFalse(idea.exists)
-        capture("首页拖入后的项目", in: app)
-        assigned.tap()
-        XCTAssertTrue(app.staticTexts["1 个念头"].waitForExistence(timeout: 4))
-        app.buttons["copy-project"].tap()
-        XCTAssertTrue(app.buttons["copy-project-active"].waitForExistence(timeout: 4))
-        XCTAssertTrue(app.buttons["copy-project-all"].exists && app.buttons["copy-project-ideas"].exists)
-        capture("项目三种复制选项", in: app)
-        app.buttons["copy-project-active"].tap()
-        XCTAssertTrue(app.staticTexts["已复制 1 条念头"].waitForExistence(timeout: 3))
-        let activeCard = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Measure the desk")).firstMatch
-        activeCard.swipeLeft()
-        XCTAssertTrue(app.buttons["project-swipe-delete"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.staticTexts["1 个念头"].exists)
-        capture("项目卡片滑开删除", in: app)
-        app.buttons["project-swipe-delete"].tap()
-        XCTAssertTrue(app.staticTexts["0 个念头"].waitForExistence(timeout: 4))
-        XCTAssertTrue(app.buttons["已删除 1"].waitForExistence(timeout: 4))
-        capture("项目软删除", in: app)
-        app.buttons["已删除 1"].tap()
-        app.buttons["恢复"].tap()
-        XCTAssertTrue(app.staticTexts["1 个念头"].waitForExistence(timeout: 4))
-        app.terminate()
-        app.launch()
-        XCTAssertTrue(assigned.waitForExistence(timeout: 6))
-        assigned.tap()
-        XCTAssertTrue(activeCard.waitForExistence(timeout: 4))
-        capture("重开后项目详情", in: app)
-        activeCard.swipeRight()
-        XCTAssertTrue(app.buttons["project-swipe-move"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.staticTexts["1 个念头"].exists)
-        app.buttons["project-swipe-move"].tap()
-        XCTAssertTrue(app.staticTexts["0 个念头"].waitForExistence(timeout: 4))
-        app.buttons["返回"].tap()
-        XCTAssertTrue(idea.waitForExistence(timeout: 4))
+        XCTAssertEqual(homeIdeas(app).count, 3)
+
+        relaunch(app, sample: "home-long")
+        let list = app.scrollViews["home-ideas"]
+        XCTAssertTrue(list.waitForExistence(timeout: 5))
+        let fixedProject = named(homeProjects(app), "书房")
+        let projectFrame = fixedProject.frame
+        let last = app.buttons["第18条，未归类念头 18"]
+        for _ in 0..<6 where !last.isHittable || last.frame.maxY >= mic.frame.minY { list.swipeUp() }
+        XCTAssertTrue(last.isHittable)
+        XCTAssertTrue(fixedProject.isHittable)
+        XCTAssertEqual(fixedProject.frame, projectFrame)
+        XCTAssertLessThan(last.frame.maxY, mic.frame.minY)
+        XCTAssertLessThanOrEqual(last.frame.maxY, list.frame.maxY)
+        capture("05-首页长列表末卡", in: app)
     }
 
-    /// 用项目库里的真实念头、归属和回收状态截图，核对首屏结构。
-    func testLockedScreensForReview() {
+    /// 折叠数量、短列表、大列表、右侧滑块及展开时的输入栏。
+    func testHomeProjectsExpandAndScrollWithInputDock() {
+        continueAfterFailure = false
+        let app = launchList(sample: "home-notes")
+        let toggle = app.buttons["home-toggle-projects"]
+        let ideas = app.scrollViews["home-ideas"]
+        let projects = app.scrollViews["home-all-projects"]
+        let thumb = app.descendants(matching: .any)["home-project-scroll-thumb"]
+        let send = app.buttons["save-text"]
+        let input = app.textViews["idea-input"]
+        let mic = app.buttons["capture-voice"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 6))
+        XCTAssertEqual(toggle.label, "展开全部，折叠 1 个")
+        toggle.tap()
+        XCTAssertEqual(toggle.label, "收起")
+        XCTAssertFalse(app.staticTexts["其余项目"].exists)
+        XCTAssertTrue(named(homeProjects(app), "周末").isHittable)
+        XCTAssertFalse(thumb.exists)
+        XCTAssertFalse(homeIdeas(app).allElementsBoundByIndex.contains(where: \.isHittable))
+        XCTAssertTrue(input.isHittable)
+        capture("06-五项目展开无滑块", in: app)
+
+        relaunch(app, sample: "home-many-projects")
+        XCTAssertTrue(toggle.waitForExistence(timeout: 6))
+        XCTAssertEqual(toggle.label, "展开全部，折叠 20 个")
+        let micFrame = mic.frame
+        capture("07-二十四项目折叠", in: app)
+        toggle.tap()
+        XCTAssertTrue(projects.waitForExistence(timeout: 4))
+        XCTAssertEqual(toggle.label, "收起")
+        XCTAssertTrue(thumb.waitForExistence(timeout: 4))
+        XCTAssertEqual(thumb.value as? String, "0%")
+        XCTAssertGreaterThan(thumb.frame.minX, named(homeProjects(app), "旅行准备").frame.maxX)
+        XCTAssertFalse(homeIdeas(app).allElementsBoundByIndex.contains(where: \.isHittable))
+        XCTAssertTrue(input.isHittable)
+        XCTAssertTrue(mic.isHittable)
+        XCTAssertEqual(mic.frame, micFrame)
+        let first = named(homeProjects(app), "周日计划")
+        let last = named(homeProjects(app), "晚间阅读")
+        XCTAssertTrue(first.isHittable)
+        XCTAssertFalse(last.isHittable)
+        capture("08-全部项目展开顶部", in: app)
+        projects.swipeUp()
+        XCTAssertFalse(first.isHittable)
+        let nearTop = thumb.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.01))
+        let nearBottom = thumb.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.99))
+        nearBottom.press(forDuration: 0.05, thenDragTo: nearTop)
+        XCTAssertTrue(first.isHittable)
+        XCTAssertEqual(thumb.value as? String, "0%")
+        nearTop.press(forDuration: 0.05, thenDragTo: nearBottom)
+        XCTAssertFalse(first.isHittable)
+        XCTAssertTrue(last.isHittable)
+        XCTAssertEqual(thumb.value as? String, "100%")
+        XCTAssertLessThan(last.frame.maxY, mic.frame.minY)
+        XCTAssertEqual(mic.frame, micFrame)
+        capture("09-拖滑块到全部项目底部", in: app)
+
+        input.tap()
+        input.typeText("draft while expanded")
+        XCTAssertTrue(send.isEnabled)
+        send.tap()
+        XCTAssertEqual(toggle.label, "收起")
+        XCTAssertFalse(homeIdeas(app).allElementsBoundByIndex.contains(where: \.isHittable))
+        toggle.tap()
+        XCTAssertTrue(ideas.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["第02条，draft while expanded"].isHittable)
+        XCTAssertEqual(toggle.label, "展开全部，折叠 20 个")
+        XCTAssertEqual(mic.frame, micFrame)
+        capture("10-收起后显示新念头", in: app)
+    }
+
+    /// 长按切换手动置顶，首项和钉图标在同一份隔离数据库重开后保持。
+    func testHomeProjectPinAndUnpin() {
+        continueAfterFailure = false
+        let app = launchList(sample: "home-notes")
+        let toggle = app.buttons["home-toggle-projects"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 6))
+        toggle.tap()
+        let weekend = named(homeProjects(app), "周末")
+        XCTAssertTrue(weekend.isHittable)
+        weekend.press(forDuration: 0.9)
+        let pin = app.buttons["home-project-pin"]
+        XCTAssertTrue(pin.waitForExistence(timeout: 4))
+        let remove = app.buttons["home-project-delete"]
+        XCTAssertTrue(remove.isHittable)
+        XCTAssertEqual(pin.frame.width + remove.frame.width, weekend.frame.width, accuracy: 1)
+        XCTAssertLessThanOrEqual(pin.frame.height, weekend.frame.height)
+        XCTAssertGreaterThanOrEqual(pin.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(remove.frame.width, 44)
+        capture("11a-展开项目卡片菜单与卡片等宽", in: app)
+        pin.tap()
+        XCTAssertEqual(homeProjects(app).firstMatch.label, "周末")
+        toggle.tap()
+        capture("11-折叠态手动置顶", in: app)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(homeProjects(app).firstMatch.waitForExistence(timeout: 6))
+        XCTAssertEqual(homeProjects(app).firstMatch.label, "周末")
+        weekend.press(forDuration: 0.9)
+        let unpin = app.buttons["home-project-pin"]
+        XCTAssertTrue(unpin.waitForExistence(timeout: 4))
+        XCTAssertEqual(unpin.label, "取消置顶")
+        unpin.tap()
+        XCTAssertEqual(homeProjects(app).firstMatch.label, "周日计划")
+        XCTAssertFalse(weekend.exists)
+
+        let travel = named(homeProjects(app), "旅行准备")
+        travel.press(forDuration: 0.8)
+        let removeProject = app.buttons["home-project-delete"]
+        XCTAssertTrue(removeProject.waitForExistence(timeout: 4))
+        capture("11b-折叠卡片长按菜单", in: app)
+        removeProject.tap()
+        let alert = app.alerts["删除项目？"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 4))
+        XCTAssertTrue(alert.staticTexts["删除后，项目和里面的念头会移入回收站，可在回收站恢复。"].exists)
+        capture("11c-首页长按删除确认仅有已删除念头", in: app)
+        alert.buttons["取消"].tap()
+        XCTAssertTrue(travel.isHittable)
+    }
+
+    /// 真实长按拖放后核对列表和项目计数，再用右滑归类到首页以外的项目。
+    func testHomeDragAndSwipeClassify() {
+        continueAfterFailure = false
+        let app = launchList(sample: "home-notes")
+        let projects = homeProjects(app)
+        let study = named(projects, "书房")
+        let first = homeIdeas(app).firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 6))
+        XCTAssertEqual(study.value as? String, "3 个念头")
+        XCTAssertEqual(homeIdeas(app).count, 4)
+        capture("拖放01-初始双列及未归类", in: app)
+
+        let sourceLabel = first.label
+        first.coordinate(withNormalizedOffset: CGVector(dx: 0.40, dy: 0.5))
+            .press(forDuration: 0.8, thenDragTo: study.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)),
+                   withVelocity: .slow, thenHoldForDuration: 1.25)
+        let sorted = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            projects.firstMatch.label == "书房" && study.value as? String == "4 个念头"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [sorted], timeout: 6), .completed)
+        XCTAssertFalse(app.buttons[sourceLabel].exists)
+        XCTAssertFalse(app.textViews["idea-editor"].exists)
+        XCTAssertEqual(homeIdeas(app).count, 3)
+        capture("拖放02-书房计数增加并排第一", in: app)
+
+        XCTAssertFalse(named(projects, "周末").exists)
+        homeIdeas(app).firstMatch.swipeRight()
+        let classify = app.buttons["home-swipe-classify"]
+        XCTAssertTrue(classify.waitForExistence(timeout: 4))
+        classify.tap()
+        let weekend = named(app.buttons.matching(identifier: "classify-project"), "周末")
+        XCTAssertTrue(weekend.waitForExistence(timeout: 4))
+        capture("拖放03-右滑打开全部项目", in: app)
+        weekend.tap()
+        XCTAssertEqual(projects.firstMatch.label, "周末")
+        XCTAssertEqual(named(projects, "周末").value as? String, "2 个念头")
+        XCTAssertEqual(homeIdeas(app).count, 2)
+        capture("拖放04-非前四项目归类后置顶", in: app)
+    }
+
+    func testDrawerLeftSwipeClosesFromHeaderAndBlankButRevealsRowDelete() {
+        continueAfterFailure = false
+        let app = launchList(sample: "home-notes")
+        let close = app.buttons["menu-close"]
+        let greeting = app.staticTexts["home-greeting"]
+        openHomeDrawer(app)
+        let study = named(drawerProjects(app), "书房")
+        XCTAssertTrue(study.waitForExistence(timeout: 5))
+        study.swipeLeft()
+        let delete = app.buttons["menu-swipe-delete"]
+        XCTAssertTrue(delete.waitForExistence(timeout: 4))
+        XCTAssertTrue(close.exists)
+        capture("抽屉01-左滑项目行露出删除", in: app)
+        delete.tap()
+        XCTAssertTrue(app.alerts["删除项目？"].waitForExistence(timeout: 4))
+        app.alerts.buttons["取消"].tap()
+        XCTAssertTrue(study.exists)
+
+        func swipeLeft(at height: CGFloat) {
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            origin.withOffset(CGVector(dx: 218, dy: height - app.frame.minY))
+                .press(forDuration: 0.01, thenDragTo: origin.withOffset(CGVector(dx: 56, dy: height - app.frame.minY)))
+        }
+        swipeLeft(at: app.staticTexts["我的小宇宙"].frame.midY)
+        XCTAssertTrue(greeting.waitForExistence(timeout: 4))
+        XCTAssertFalse(close.exists)
+        capture("抽屉02-标题区左滑回到首页", in: app)
+
+        openHomeDrawer(app)
+        let projects = app.scrollViews["drawer-projects"]
+        let newProject = app.buttons["new-project"]
+        XCTAssertTrue(newProject.waitForExistence(timeout: 4))
+        XCTAssertGreaterThan(projects.frame.maxY - newProject.frame.maxY, 30)
+        swipeLeft(at: (newProject.frame.maxY + projects.frame.maxY) / 2)
+        XCTAssertTrue(greeting.waitForExistence(timeout: 4))
+        XCTAssertFalse(close.exists)
+        capture("抽屉03-空白处左滑回到首页", in: app)
+    }
+
+    func testHomeDragClassificationCanBeUndoneAndSurvivesRelaunch() {
+        continueAfterFailure = false
+        let app = launchList(sample: "home-notes")
+        let projects = homeProjects(app)
+        let study = named(projects, "书房")
+        let first = homeIdeas(app).firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 6))
+        let sourceLabel = first.label
+        let firstProject = projects.firstMatch.label
+        first.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5))
+            .press(forDuration: 0.8, thenDragTo: study.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)),
+                   withVelocity: .slow, thenHoldForDuration: 1.25)
+        let undo = app.buttons["撤销"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 4))
+        XCTAssertEqual(projects.firstMatch.label, "书房")
+        XCTAssertEqual(study.value as? String, "4 个念头")
+        capture("归类01-拖放后提示可撤销", in: app)
+        undo.tap()
+        XCTAssertTrue(app.buttons[sourceLabel].waitForExistence(timeout: 4))
+        XCTAssertEqual(study.value as? String, "3 个念头")
+        XCTAssertEqual(projects.firstMatch.label, firstProject)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons[sourceLabel].waitForExistence(timeout: 6))
+        XCTAssertEqual(study.value as? String, "3 个念头")
+        capture("归类02-撤销并重开后念头回到未归类", in: app)
+    }
+
+    /// 首页念头先选再取消保持原状，取消已有项目归属保存后回到首页。
+    func testEditingProjectTogglesUnassignedOnDone() {
+        continueAfterFailure = false
+        let app = launchList(sample: "home-notes")
+        let study = named(homeProjects(app), "书房")
+        let option = named(app.buttons.matching(identifier: "idea-project-option"), "书房")
+        let first = homeIdeas(app).firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 6))
+        let firstLabel = first.label
+        XCTAssertEqual(study.value as? String, "3 个念头")
+        first.tap()
+        XCTAssertTrue(option.waitForExistence(timeout: 5))
+        XCTAssertFalse(option.isSelected)
+        option.tap()
+        XCTAssertTrue(option.isSelected)
+        capture("编辑归属01-项目选中", in: app)
+        Thread.sleep(forTimeInterval: 1.3)
+        option.tap()
+        XCTAssertFalse(option.isSelected)
+        XCTAssertTrue(app.staticTexts["未归类"].exists)
+        capture("编辑归属02-再点选中项目取消", in: app)
+        Thread.sleep(forTimeInterval: 1.3)
+        app.buttons["完成"].tap()
+        XCTAssertTrue(app.buttons[firstLabel].waitForExistence(timeout: 4))
+        XCTAssertEqual(study.value as? String, "3 个念头")
+        capture("编辑归属03-原未归类念头保存后留在首页", in: app)
+
+        study.tap()
+        let count = app.staticTexts["project-count"]
+        XCTAssertTrue(count.waitForExistence(timeout: 4))
+        XCTAssertEqual(count.label, "3 个念头 · 已删除 1")
+        let text = "想要一盏暖一点的落地灯。"
+        app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", text)).firstMatch.tap()
+        XCTAssertTrue(option.waitForExistence(timeout: 4))
+        XCTAssertTrue(option.isSelected)
+        capture("编辑归属04-原所在项目已选中", in: app)
+        Thread.sleep(forTimeInterval: 1.3)
+        option.tap()
+        XCTAssertFalse(option.isSelected)
+        capture("编辑归属05-取消原项目等待完成", in: app)
+        Thread.sleep(forTimeInterval: 1.3)
+        app.buttons["完成"].tap()
+        XCTAssertTrue(app.staticTexts["2 个念头 · 已删除 1"].waitForExistence(timeout: 4))
+        capture("编辑归属06-项目有效计数减一", in: app)
+        app.buttons["返回"].tap()
+        let returned = homeIdeas(app).matching(NSPredicate(format: "label ENDSWITH %@", text)).firstMatch
+        app.scrollViews["home-ideas"].swipeUp()
+        XCTAssertTrue(returned.isHittable)
+        XCTAssertLessThan(returned.frame.maxY, app.buttons["capture-voice"].frame.minY)
+        XCTAssertEqual(study.value as? String, "2 个念头")
+        capture("编辑归属07-念头回到未归类", in: app)
+        Thread.sleep(forTimeInterval: 1.3)
+    }
+
+    /// 项目很多时单独滚动胶囊区域，选中后通过完成提交归属。
+    func testEditingManyProjectsScrollInsideFixedPicker() {
+        continueAfterFailure = false
+        let app = launchList(sample: "home-many-projects")
+        let note = homeIdeas(app).firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 6))
+        note.tap()
+        let editor = app.textViews["idea-editor"]
+        let more = app.buttons["更多项目"]
+        let picker = app.scrollViews["idea-project-viewport"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        let originalHeight = picker.frame.height
+        let bodyFrame = editor.frame
+        more.tap()
+        XCTAssertTrue(app.buttons["收起项目"].waitForExistence(timeout: 4))
+        XCTAssertEqual(picker.frame.height, originalHeight, accuracy: 1)
+        let last = named(app.buttons.matching(identifier: "idea-project-option"), "晚间阅读")
+        func visible() -> Bool {
+            last.exists && last.isHittable && last.frame.maxY <= picker.frame.maxY + 1
+        }
+        for _ in 0..<12 where !visible() { picker.swipeUp() }
+        XCTAssertTrue(visible())
+        XCTAssertEqual(picker.frame.height, originalHeight, accuracy: 1)
+        XCTAssertEqual(editor.frame, bodyFrame)
+        capture("19a-更多项目固定区域滚到末行", in: app)
+        last.tap()
+        XCTAssertTrue(last.isSelected)
+        app.buttons["完成"].tap()
+        XCTAssertTrue(app.buttons["home-menu"].waitForExistence(timeout: 4))
+        XCTAssertFalse(note.exists)
+    }
+
+    /// 真实按压经过模拟转写，多次松手保留同一份草稿，显式发送追加到末尾。
+    func testUnassignedVoiceAppendsOnlyAfterSend() {
+        continueAfterFailure = false
+        let app = launchList(sample: "home-notes", voice: true)
+        let input = app.textViews["idea-input"]
+        let mic = app.buttons["capture-voice"]
+        let send = app.buttons["save-text"]
+        XCTAssertTrue(mic.waitForExistence(timeout: 6))
+        XCTAssertFalse(send.isEnabled)
+        XCTAssertEqual(homeIdeas(app).count, 4)
+        capture("06-语音-按住前", in: app)
+        let sentence = "今天去超市回来买杯咖啡"
+        for index in 1...2 {
+            mic.press(forDuration: 0.9)
+            XCTAssertEqual(homeIdeas(app).count, 4)
+            XCTAssertEqual(input.value as? String, String(repeating: sentence, count: index))
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in send.isEnabled }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 4), .completed)
+        }
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        capture("07-语音-松手保留草稿", in: app)
+        send.tap()
+        let label = "第05条，" + String(repeating: sentence, count: 2)
+        XCTAssertTrue(app.buttons[label].waitForExistence(timeout: 5))
+        XCTAssertEqual(homeIdeas(app).count, 5)
+        XCTAssertEqual(homeIdeas(app).element(boundBy: 4).label, label)
+        XCTAssertFalse(send.isEnabled)
+        capture("08-语音-显式发送后追加", in: app)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons[label].waitForExistence(timeout: 5))
+        XCTAssertFalse(send.isEnabled)
+    }
+
+    /// 首页长稿撑到菜单行下方，回看后继续编辑仍保存完整正文。
+    func testUnassignedLongDraftFillsAndScrolls() {
+        continueAfterFailure = false
+        let app = launchList(sample: "home-notes")
+        let input = app.textViews["idea-input"]
+        let send = app.buttons["save-text"]
+        let mic = app.buttons["capture-voice"]
+        let menu = app.buttons["home-menu"]
+        let keyboard = app.keyboards.firstMatch
+        let page = app.staticTexts["idea-input-page"]
+        XCTAssertTrue(input.waitForExistence(timeout: 6))
+        input.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        let dockAboveKeyboard = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            keyboard.frame.minY < app.frame.maxY && mic.frame.maxY <= keyboard.frame.minY
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [dockAboveKeyboard], timeout: 5), .completed)
+        input.typeText("Draft")
+        let short = input.frame
+        let sendFrame = send.frame
+        let micFrame = mic.frame
+
+        var draft = "Draft"
+        for range in [1...8, 9...32, 33...52] {
+            let text = range.map { String(format: "\nLine %02d", $0) }.joined()
+            input.typeText(text)
+            draft += text
+            XCTAssertEqual(input.value as? String, draft)
+        }
+        XCTAssertTrue(page.waitForExistence(timeout: 4))
+        XCTAssertGreaterThan(input.frame.height, max(350, short.height))
+        XCTAssertGreaterThanOrEqual(input.frame.minY, menu.frame.maxY)
+        XCTAssertLessThan(input.frame.minY - menu.frame.maxY, 40)
+        XCTAssertTrue(menu.isHittable)
+        XCTAssertFalse(app.staticTexts["home-greeting"].exists)
+        XCTAssertEqual(input.frame.width, short.width, accuracy: 1)
+        XCTAssertEqual(send.frame, sendFrame)
+        XCTAssertEqual(mic.frame, micFrame)
+        XCTAssertLessThanOrEqual(mic.frame.maxY, keyboard.frame.minY)
+        XCTAssertTrue(send.isHittable && mic.isHittable)
+        let latest = dockVisibleLine(page)
+        XCTAssertGreaterThan(latest, 25)
+        print("HOME_DRAFT input=\(input.frame) send=\(send.frame) mic=\(mic.frame) line=\(latest)")
+        capture("10-首页长输入撑满", in: app)
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: app.frame.midX, dy: menu.frame.maxY + 6)).tap()
+        XCTAssertFalse(app.textViews["idea-editor"].exists)
+        XCTAssertEqual(input.value as? String, draft)
+
+        let start = input.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.38))
+        start.press(forDuration: 0.01, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 180)),
+                    withVelocity: .slow, thenHoldForDuration: 0.35)
+        XCTAssertLessThan(dockVisibleLine(page), latest)
+        XCTAssertEqual(input.value as? String, draft)
+        print("HOME_DRAFT afterSwipe=\(dockVisibleLine(page))")
+        capture("11-首页长输入回看", in: app)
+
+        input.typeText("!")
+        XCTAssertEqual(input.value as? String, draft + "!")
+        send.tap()
+        XCTAssertTrue(app.staticTexts["home-greeting"].waitForExistence(timeout: 4))
+        let savedRow = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Line 52")).firstMatch
+        let list = app.scrollViews["home-ideas"]
+        for _ in 0..<5 where !savedRow.isHittable { list.swipeUp() }
+        XCTAssertTrue(savedRow.isHittable)
+        savedRow.tap()
+        let saved = app.textViews["idea-editor"]
+        XCTAssertTrue(saved.waitForExistence(timeout: 5))
+        XCTAssertEqual(saved.value as? String, draft + "!")
+    }
+
+    /// 项目详情和抽屉的确认共用同一文案，移入回收站后重开仍有效。
+    func testHomeActivityOrderAndMoveToProjectTrash() {
+        continueAfterFailure = false
+        let app = launchList(sample: "home-notes")
+        XCTAssertTrue(app.buttons["home-menu"].waitForExistence(timeout: 6))
+        swipeOpenHomeDrawer(app, fromLeftEdge: true)
+        let book = named(drawerProjects(app), "书房")
+        XCTAssertTrue(book.waitForExistence(timeout: 6))
+        XCTAssertNotEqual(drawerProjects(app).firstMatch.label, "书房")
+        capture("05-排序-新增之前", in: app)
+        book.tap()
+        let input = app.textViews["project-idea-input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.tap()
+        input.typeText("New thought")
+        app.buttons["save-text"].tap()
+        XCTAssertEqual(app.staticTexts["project-count"].label, "4 个念头 · 已删除 1")
+        app.buttons["返回"].tap()
+        openHomeDrawer(app)
+        XCTAssertTrue(book.waitForExistence(timeout: 5))
+        XCTAssertEqual(drawerProjects(app).firstMatch.label, "书房")
+        capture("06-排序-新增后排第一", in: app)
+
+        let warning = "删除后，项目和里面的念头会移入回收站，可在回收站恢复。"
+        let alert = app.alerts["删除项目？"]
+        book.tap()
+        openProjectDeletion(in: app)
+        XCTAssertTrue(alert.staticTexts[warning].waitForExistence(timeout: 5))
+        capture("07-详情入口-回收站确认", in: app)
+        alert.buttons["取消"].tap()
+        XCTAssertEqual(app.staticTexts["project-count"].label, "4 个念头 · 已删除 1")
+        openProjectDeletion(in: app)
+        alert.buttons["移入回收站"].tap()
+        openHomeDrawer(app)
+        XCTAssertFalse(book.exists)
+        capture("08-详情入口-确认后回首页", in: app)
+
+        let trip = named(drawerProjects(app), "旅行准备")
+        XCTAssertEqual(trip.value as? String, "0 个念头")
+        trip.tap()
+        openProjectDeletion(in: app)
+        XCTAssertTrue(alert.staticTexts[warning].waitForExistence(timeout: 5))
+        alert.buttons["取消"].tap()
+        app.buttons["返回"].tap()
+        openHomeDrawer(app)
+        trip.swipeLeft()
+        XCTAssertFalse(alert.exists)
+        XCTAssertFalse(app.buttons["project-actions"].exists)
+        app.buttons["menu-swipe-delete"].tap()
+        XCTAssertTrue(alert.staticTexts[warning].waitForExistence(timeout: 5))
+        capture("09-首页入口-仅有已删除念头", in: app)
+        alert.buttons["取消"].tap()
+        XCTAssertEqual(trip.value as? String, "0 个念头")
+        trip.swipeLeft()
+        app.buttons["menu-swipe-delete"].tap()
+        alert.buttons["移入回收站"].tap()
+        XCTAssertFalse(trip.exists)
+        XCTAssertTrue(app.buttons["周末"].exists)
+
+        let empty = named(drawerProjects(app), "周日计划")
+        empty.swipeLeft()
+        app.buttons["menu-swipe-delete"].tap()
+        XCTAssertTrue(alert.staticTexts["确定将「周日计划」移入回收站？"].exists)
+        XCTAssertFalse(alert.staticTexts[warning].exists)
+        capture("10-空项目-常规确认", in: app)
+        alert.buttons["取消"].tap()
+        XCTAssertTrue(empty.exists)
+
+        app.terminate()
+        app.launch()
+        openHomeDrawer(app)
+        XCTAssertTrue(empty.waitForExistence(timeout: 6))
+        XCTAssertFalse(book.exists)
+        XCTAssertFalse(trip.exists)
+        capture("11-重开后删除结果保持", in: app)
+    }
+
+    /// 在界面注入一次保存故障，项目和原有有效、已删除计数保持一致。
+    func testProjectTrashMoveSaveFailureAndRetry() {
+        continueAfterFailure = false
+        let app = launchProjectSample(failNextSave: true)
+        let alert = app.alerts["删除项目？"]
+        openProjectDeletion(in: app)
+        alert.buttons["移入回收站"].tap()
+        XCTAssertTrue(app.staticTexts["没能保存，请再试一次。"].waitForExistence(timeout: 6))
+        XCTAssertEqual(app.staticTexts["project-count"].label, "3 个念头 · 已删除 1")
+        capture("12-移入回收站保存故障与回滚", in: app)
+        openProjectDeletion(in: app)
+        alert.buttons["移入回收站"].tap()
+        XCTAssertTrue(app.buttons["home-menu"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["书房"].exists)
+    }
+
+    /// 首页长按进入回收站，核对两种选择器、重开和恢复原有念头状态。
+    func testProjectTrashFromHomeRestoresAfterRelaunch() {
+        continueAfterFailure = false
+        let app = launchList(sample: "home-notes")
+        let entry = app.buttons["menu-project-trash"]
+        let back = app.buttons["trash-back"]
+        let empty = app.staticTexts["trash-empty"]
+        openHomeDrawer(app)
+        XCTAssertEqual(entry.label, "项目回收站")
+        XCTAssertEqual(entry.value as? String, "0 个项目")
+        capture("01-左侧菜单回收站零计数", in: app)
+        entry.tap()
+        XCTAssertTrue(empty.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["trash-title"].label, "项目回收站")
+        XCTAssertFalse(app.buttons["trash-actions"].exists)
+        capture("02-回收站空态", in: app)
+        back.tap()
+
+        let book = named(homeProjects(app), "书房")
+        XCTAssertTrue(book.waitForExistence(timeout: 5))
+        book.press(forDuration: 0.8)
+        app.buttons["home-project-delete"].tap()
+        let alert = app.alerts["删除项目？"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 4))
+        XCTAssertTrue(alert.staticTexts["删除后，项目和里面的念头会移入回收站，可在回收站恢复。"].exists)
+        capture("03-首页长按移入回收站确认", in: app)
+        alert.buttons["移入回收站"].tap()
+        XCTAssertFalse(book.exists)
+
+        let note = homeIdeas(app).firstMatch
+        note.tap()
+        XCTAssertTrue(app.textViews["idea-editor"].waitForExistence(timeout: 5))
+        XCTAssertFalse(named(app.buttons.matching(identifier: "idea-project-option"), "书房").exists)
+        capture("04-编辑念头过滤回收站项目", in: app)
+        app.buttons["完成"].tap()
+        note.swipeRight()
+        app.buttons["home-swipe-classify"].tap()
+        XCTAssertTrue(app.staticTexts["归类到项目"].waitForExistence(timeout: 4))
+        XCTAssertFalse(named(app.buttons.matching(identifier: "classify-project"), "书房").exists)
+        capture("05-归类过滤回收站项目", in: app)
+        app.buttons["关闭"].tap()
+
+        app.terminate()
+        app.launch()
+        openHomeDrawer(app)
+        XCTAssertFalse(named(drawerProjects(app), "书房").exists)
+        XCTAssertEqual(entry.value as? String, "1 个项目")
+        entry.tap()
+        let row = named(trashRows(app), "书房")
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        let date = Date().formatted(.dateTime.month().day().locale(Locale(identifier: "zh_CN")))
+        XCTAssertEqual(row.value as? String, "4 个念头 · 删除于 \(date)")
+        XCTAssertGreaterThanOrEqual(row.frame.height, 52)
+        XCTAssertEqual(row.frame.minX, app.frame.minX, accuracy: 1)
+        XCTAssertEqual(row.frame.maxX, app.frame.maxX, accuracy: 1)
+        capture("06-回收站列表计数和日期", in: app)
+        row.tap()
+        XCTAssertTrue(row.exists)
+        XCTAssertFalse(app.buttons["project-actions"].exists)
+        row.swipeRight()
+        let restore = app.buttons["trash-restore"]
+        XCTAssertTrue(restore.waitForExistence(timeout: 4))
+        XCTAssertEqual(restore.frame.width, 54, accuracy: 1)
+        XCTAssertTrue(row.exists)
+        capture("07-回收站右滑待恢复", in: app)
+        restore.tap()
+        XCTAssertTrue(empty.waitForExistence(timeout: 4))
+
+        app.terminate()
+        app.launch()
+        openHomeDrawer(app)
+        XCTAssertEqual(entry.value as? String, "0 个项目")
+        let restoredBook = named(drawerProjects(app), "书房")
+        XCTAssertTrue(restoredBook.isHittable)
+        restoredBook.tap()
+        XCTAssertTrue(app.staticTexts["project-count"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["project-count"].label, "3 个念头 · 已删除 1")
+        app.buttons["project-deleted-toggle"].tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "已删除，第")).firstMatch.exists)
+        capture("08-恢复重开后双计数及已删除区", in: app)
+    }
+
+    /// 永久删除和清空都需要明确确认；取消保留数据，重开后不再出现。
+    func testProjectTrashPurgeAndClearRequireConfirmation() {
+        continueAfterFailure = false
+        let app = launchList(sample: "home-notes")
+        openHomeDrawer(app)
+        for name in ["周日计划", "书房", "旅行准备"] {
+            let project = named(drawerProjects(app), name)
+            project.swipeLeft()
+            app.buttons["menu-swipe-delete"].tap()
+            let alert = app.alerts["删除项目？"]
+            XCTAssertTrue(alert.waitForExistence(timeout: 4))
+            if name == "周日计划" {
+                XCTAssertTrue(alert.staticTexts["确定将「周日计划」移入回收站？"].exists)
+            }
+            alert.buttons["移入回收站"].tap()
+            XCTAssertFalse(project.exists)
+        }
+        let entry = app.buttons["menu-project-trash"]
+        XCTAssertEqual(entry.value as? String, "3 个项目")
+        capture("09-左侧菜单回收站计数", in: app)
+        entry.tap()
+        let rows = trashRows(app)
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(rows.allElementsBoundByIndex.map(\.label), ["旅行准备", "书房", "周日计划"])
+        let trip = named(rows, "旅行准备")
+        XCTAssertTrue((trip.value as? String)?.hasPrefix("1 个念头 · 删除于") == true)
+        trip.swipeLeft()
+        let purge = app.buttons["trash-purge"]
+        XCTAssertTrue(purge.waitForExistence(timeout: 4))
+        XCTAssertEqual(purge.frame.width, 68, accuracy: 1)
+        XCTAssertFalse(app.alerts["彻底删除项目？"].exists)
+        capture("10-回收站左滑待彻底删除", in: app)
+        purge.tap()
+        let single = app.alerts["彻底删除项目？"]
+        XCTAssertTrue(single.waitForExistence(timeout: 4))
+        XCTAssertTrue(single.staticTexts["将永久删除「旅行准备」及其中所有念头，且无法恢复。"].exists)
+        capture("11-彻底删除确认", in: app)
+        single.buttons["取消"].tap()
+        XCTAssertTrue(trip.exists)
+        trip.swipeLeft()
+        purge.tap()
+        single.buttons["彻底删除"].tap()
+        XCTAssertFalse(trip.exists)
+        XCTAssertEqual(rows.count, 2)
+
+        let menu = app.buttons["trash-actions"]
+        let clear = app.buttons["清空回收站"]
+        menu.tap()
+        XCTAssertTrue(clear.waitForExistence(timeout: 4))
+        capture("12-回收站菜单仅清空", in: app)
+        clear.tap()
+        let all = app.alerts["清空回收站？"]
+        XCTAssertTrue(all.waitForExistence(timeout: 4))
+        XCTAssertTrue(all.staticTexts["将永久删除回收站内的全部项目及其念头，且无法恢复。"].exists)
+        capture("13-清空确认", in: app)
+        all.buttons["取消"].tap()
+        XCTAssertEqual(rows.count, 2)
+        menu.tap()
+        clear.tap()
+        all.buttons["清空回收站"].tap()
+        XCTAssertTrue(app.staticTexts["trash-empty"].waitForExistence(timeout: 4))
+        XCTAssertFalse(menu.exists)
+
+        app.terminate()
+        app.launch()
+        openHomeDrawer(app)
+        XCTAssertEqual(entry.value as? String, "0 个项目")
+        XCTAssertFalse(named(drawerProjects(app), "旅行准备").exists)
+        XCTAssertFalse(named(drawerProjects(app), "书房").exists)
+        XCTAssertTrue(named(drawerProjects(app), "日常").exists)
+        entry.tap()
+        XCTAssertTrue(app.staticTexts["trash-empty"].waitForExistence(timeout: 4))
+        capture("14-清空后重开仍为空", in: app)
+    }
+
+    /// 使用键盘输入和模拟转写核对输入框的增高、封顶和显式保存。
+    @MainActor
+    func testIdeaEditorKeepsOperationsAtMaximumHeight() {
+        continueAfterFailure = false
+        let app = launchList(sample: "editor-layout", voice: true)
+        openHomeDrawer(app)
+        let book = named(drawerProjects(app), "书房")
+        XCTAssertTrue(book.waitForExistence(timeout: 6))
+        book.tap()
+        let short = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "量一下书桌尺寸。")).firstMatch
+        let editor = app.textViews["idea-editor"]
+        let mic = app.buttons["idea-edit-voice"]
+        let done = app.buttons["完成"]
+        let copy = app.buttons["copy-idea"]
+        let more = app.buttons["更多项目"]
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(short.waitForExistence(timeout: 5))
+        short.tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        let oneLine = editor.frame
+        XCTAssertLessThan(oneLine.height, 70)
+        XCTAssertTrue(copy.isHittable && done.isHittable && more.isHittable)
+        capture("13-编辑单行", in: app)
+
+        editor.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        let focusedWidth = editor.frame.width
+        editor.typeText("\nSecond line.\nThird line.")
+        let grown = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in editor.frame.height > oneLine.height + 30 }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [grown], timeout: 5), .completed,
+                       "正文从 \(oneLine.height)pt 变化到 \(editor.frame.height)pt，键盘 \(keyboard.frame)")
+        XCTAssertEqual(editor.frame.width, focusedWidth, accuracy: 1)
+        XCTAssertTrue(copy.isHittable && mic.isHittable && done.isHittable && more.isHittable)
+        capture("14-编辑多行键盘打开", in: app)
+        done.tap()
+
+        let medium = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Second line.")).firstMatch
+        XCTAssertTrue(medium.waitForExistence(timeout: 5))
+        medium.tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(editor.frame.height, oneLine.height + 30)
+        capture("15-编辑多行键盘收起", in: app)
+        done.tap()
+
+        let long = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "长文第1行")).firstMatch
+        XCTAssertTrue(long.waitForExistence(timeout: 5))
+        long.tap()
+        let filled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in editor.exists && editor.frame.height > 320 }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [filled], timeout: 5), .completed)
+        let hiddenHeight = editor.frame.height
+        assertEditControls(app, editor: editor, mic: mic, done: done, copy: copy)
+        XCTAssertTrue(more.isHittable)
+        capture("16-编辑最大高度键盘收起", in: app)
+        editor.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        // 键盘进入无障碍树早于安全区变化，等正文和麦克风到达键盘上方再测量。
+        let fitsAboveKeyboard = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            keyboard.frame.minY < app.frame.maxY && editor.frame.height < hiddenHeight
+                && mic.frame.maxY < keyboard.frame.minY + 1
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [fitsAboveKeyboard], timeout: 5), .completed)
+        assertEditControls(app, editor: editor, mic: mic, done: done, copy: copy)
+        let capped = editor.frame.height
+        XCTAssertLessThan(capped, hiddenHeight)
+        XCTAssertGreaterThan(capped, 52)
+        XCTAssertLessThan(mic.frame.maxY, keyboard.frame.minY + 1)
+        XCTAssertTrue(more.isHittable)
+        capture("17-编辑最大高度键盘弹出", in: app)
+        let picker = app.scrollViews["idea-project-viewport"]
+        XCTAssertTrue(picker.exists)
+        let collapsedPicker = picker.frame
+        more.tap()
+        let collapse = app.buttons["收起项目"]
+        XCTAssertTrue(collapse.waitForExistence(timeout: 4))
+        XCTAssertEqual(picker.frame.height, collapsedPicker.height, accuracy: 1)
+        XCTAssertEqual(editor.frame.height, capped, accuracy: 2)
+        assertEditControls(app, editor: editor, mic: mic, done: done, copy: copy)
+        capture("17b-编辑键盘打开项目换行等高", in: app)
+        app.descendants(matching: .any)["idea-editor-title"].firstMatch.tap()
+        let regrown = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !keyboard.exists && editor.frame.height > capped + 100
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [regrown], timeout: 5), .completed)
+        XCTAssertGreaterThanOrEqual(picker.frame.height, collapsedPicker.height - 1)
+        let chips = app.buttons.matching(identifier: "idea-project-option").allElementsBoundByIndex
+        let firstChipY = chips.first?.frame.midY ?? 0
+        XCTAssertTrue(chips.contains { $0.isHittable && $0.frame.midY > firstChipY + 20 })
+        assertEditControls(app, editor: editor, mic: mic, done: done, copy: copy)
+        capture("17c-编辑键盘收起正文自动扩大", in: app)
+        collapse.tap()
+        editor.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+
+        let payload = (1...24).map { "\nEditor line \($0)" }.joined()
+        editor.typeText(payload)
+        XCTAssertTrue((editor.value as? String ?? "").contains(payload))
+        mic.press(forDuration: 0.8)
+        let dictated = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            done.isEnabled && (editor.value as? String ?? "").contains("今天去超市回来买杯咖啡")
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [dictated], timeout: 5), .completed)
+        XCTAssertTrue(editor.exists)
+        let edited = editor.value as? String
+        XCTAssertEqual(editor.frame.height, capped, accuracy: 2)
+        XCTAssertTrue(app.buttons["关闭编辑"].isHittable)
+        assertEditControls(app, editor: editor, mic: mic, done: done, copy: copy)
+        capture("18-编辑长文转写仍可操作", in: app)
+        done.tap()
+        XCTAssertTrue(long.waitForExistence(timeout: 5))
+        long.tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        XCTAssertEqual(editor.value as? String, edited)
+        capture("18b-编辑保存后重开", in: app)
+        let fullText = editor.value as? String
+        let bodyFrame = editor.frame
+        let copyFrame = copy.frame
+        let start = editor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.70))
+        start.press(forDuration: 0.01, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -150)))
+        XCTAssertEqual(editor.value as? String, fullText)
+        XCTAssertEqual(editor.frame, bodyFrame)
+        XCTAssertEqual(copy.frame, copyFrame)
+        capture("16b-编辑正文框内滚动", in: app)
+    }
+
+    private func launchList(sample: String? = nil, voice: Bool = false) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_STORE"] = UUID().uuidString
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_SAMPLE"] = sample
+        if voice { app.launchEnvironment["THOUGHT_BOARD_UI_TEST_VOICE"] = "1" }
+        app.launch()
+        return app
+    }
+
+    private func relaunch(_ app: XCUIApplication, sample: String) {
+        app.terminate()
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_STORE"] = UUID().uuidString
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_SAMPLE"] = sample
+        app.launch()
+    }
+
+    private func homeIdeas(_ app: XCUIApplication) -> XCUIElementQuery {
+        app.buttons.matching(identifier: "home-idea-card")
+    }
+
+    private func homeProjects(_ app: XCUIApplication) -> XCUIElementQuery {
+        app.buttons.matching(identifier: "home-project-card")
+    }
+
+    private func drawerProjects(_ app: XCUIApplication) -> XCUIElementQuery {
+        app.buttons.matching(identifier: "menu-project-row")
+    }
+
+    private func trashRows(_ app: XCUIApplication) -> XCUIElementQuery {
+        app.descendants(matching: .any).matching(identifier: "trash-project-row")
+    }
+
+    private func named(_ query: XCUIElementQuery, _ label: String) -> XCUIElement {
+        query.matching(NSPredicate(format: "label == %@", label)).firstMatch
+    }
+
+    private func openHomeDrawer(_ app: XCUIApplication) {
+        let menu = app.buttons["home-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 6))
+        menu.tap()
+        XCTAssertTrue(app.buttons["menu-close"].waitForExistence(timeout: 5))
+    }
+
+    private func swipeOpenHomeDrawer(_ app: XCUIApplication, fromLeftEdge: Bool = false) {
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: fromLeftEdge ? 0.025 : 0.15, dy: 0.64))
+        start.press(forDuration: 0.01,
+                    thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.68, dy: 0.64)))
+        XCTAssertTrue(app.buttons["menu-close"].waitForExistence(timeout: 5))
+    }
+
+    private func openProjectDeletion(in app: XCUIApplication) {
+        let menu = app.buttons["project-actions"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.tap()
+        app.buttons["删除项目"].tap()
+    }
+
+    private func assertEditControls(_ app: XCUIApplication, editor: XCUIElement, mic: XCUIElement,
+                                    done: XCUIElement, copy: XCUIElement) {
+        let projects = app.staticTexts["放进一个项目"]
+        XCTAssertTrue(editor.isHittable && done.isHittable && copy.isHittable && mic.isHittable)
+        XCTAssertTrue(projects.isHittable)
+        XCTAssertLessThan(done.frame.maxY, editor.frame.minY)
+        XCTAssertLessThan(editor.frame.maxY, projects.frame.minY)
+        XCTAssertLessThan(copy.frame.maxY, mic.frame.minY)
+        assertIdeaMicGeometry(app, mic: mic, keyboardVisible: app.keyboards.firstMatch.exists)
+        print("EDITOR_BOUNDS body=\(editor.frame) projects=\(projects.frame) copy=\(copy.frame) mic=\(mic.frame)")
+    }
+
+    /// 项目页实际点系统拼音候选与 emoji，并验证中文和表情完整保存。
+    func testChineseCompositionAndEmojiOnProjectDock() {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["THOUGHT_BOARD_UI_TEST_STORE"] = UUID().uuidString
         app.launchEnvironment["THOUGHT_BOARD_UI_TEST_SAMPLE"] = "locked-review"
-        app.launchArguments += ["-driftEnabled", "NO"]
-        let labels = ["未归类念头，留一点空白", "未归类念头，下楼买一束花", "未归类念头，给朋友回一封信",
-                      "未归类念头，找个下午去看海", "未归类念头，记下今天那家好喝的咖啡店",
-                      "项目，书房，3 个念头", "项目，周末，1 个念头", "项目，日常，1 个念头"]
-        var fitted = false
-        for _ in 0..<6 {
-            app.launch()
-            if visibleFrames(of: labels, in: app) != nil {
-                fitted = true
-                break
+        app.launch()
+        openHomeDrawer(app)
+        named(drawerProjects(app), "书房").tap()
+        let input = app.textViews["project-idea-input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.tap()
+        if app.buttons["letters"].exists { app.buttons["letters"].tap() }
+        for letter in ["n", "i", "h", "a", "o"] { app.keys[letter].tap() }
+        capture("增量04项目页拼音组合中", in: app)
+        let candidate = app.cells["你好"]
+        XCTAssertTrue(candidate.waitForExistence(timeout: 4))
+        candidate.tap()
+        XCTAssertEqual(input.value as? String, "你好")
+        app.buttons["emoji"].tap()
+        let emoji = app.keyboards.firstMatch.keys["😀"].firstMatch
+        XCTAssertTrue(emoji.waitForExistence(timeout: 4))
+        emoji.tap()
+        XCTAssertEqual(input.value as? String, "你好😀")
+        XCTAssertTrue(app.buttons["save-text"].isHittable)
+        capture("增量04项目页中文与emoji", in: app)
+        app.buttons["save-text"].tap()
+        XCTAssertTrue(app.staticTexts["4 个念头 · 已删除 1"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "你好😀")).firstMatch.exists)
+    }
+
+    /// 项目页发送与麦克风分别在键盘上方和安全区固定，正文折行时只上移输入框上沿。
+    func testProjectInputWrapsWithinKeyboardDock() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_STORE"] = UUID().uuidString
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_SAMPLE"] = "locked-review"
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_VOICE"] = "1"
+        app.launch()
+        openHomeDrawer(app)
+        named(drawerProjects(app), "书房").tap()
+        let input = app.textViews["project-idea-input"]
+        let send = app.buttons["save-text"]
+        let mic = app.buttons["capture-voice"]
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        XCTAssertTrue(mic.isHittable)
+        XCTAssertFalse(keyboard.exists)
+        let idleSend = send.frame
+        let idleMic = mic.frame
+        XCTAssertGreaterThan(idleMic.maxY, app.frame.maxY - 70)
+        XCTAssertEqual(idleSend.midY, idleMic.midY, accuracy: 1)
+        capture("贴底-项目页-键盘收起单行", in: app)
+
+        input.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        input.typeText("Short")
+        XCTAssertTrue(send.isHittable)
+        let singleInput = input.frame
+        let singleSend = send.frame
+        let singleMic = mic.frame
+        XCTAssertEqual(singleInput.midY, singleSend.midY, accuracy: 2, "单行文字和光标应在框内垂直居中")
+        XCTAssertEqual(singleSend.midY, singleMic.midY, accuracy: 1)
+        capture("贴底-项目页-键盘弹出单行", in: app)
+
+        let suffix = String(repeating: "abcdefghij", count: 8)
+        input.typeText(suffix)
+        XCTAssertEqual(input.frame.width, singleInput.width, accuracy: 1)
+        XCTAssertGreaterThan(input.frame.height, singleInput.height)
+        XCTAssertLessThan(input.frame.minY, singleInput.minY)
+        XCTAssertEqual(send.frame, singleSend)
+        XCTAssertEqual(mic.frame, singleMic)
+        XCTAssertTrue(send.isHittable)
+        XCTAssertTrue(mic.isHittable)
+        XCTAssertGreaterThanOrEqual(send.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(send.frame.height, 44)
+        XCTAssertLessThan(input.frame.maxX, send.frame.minX)
+        XCTAssertLessThanOrEqual(mic.frame.maxY, keyboard.frame.minY)
+        XCTAssertLessThanOrEqual(keyboard.frame.minY - mic.frame.maxY, 52)
+        XCTAssertEqual(input.value as? String, "Short" + suffix)
+        print("DOCK_BOTTOM_VISIBLE 项目页 input=\(input.frame) send=\(send.frame) mic=\(mic.frame) keyboard=\(keyboard.frame)")
+        capture("贴底-项目页-键盘弹出多行", in: app)
+
+        mic.press(forDuration: 0.8)
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            keyboard.exists && send.isEnabled
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
+        XCTAssertGreaterThan(input.frame.height, singleInput.height)
+        XCTAssertEqual(send.frame, singleSend)
+        XCTAssertEqual(mic.frame, singleMic)
+        let afterSpeech = "Short" + suffix + "今天去超市回来买杯咖啡"
+        XCTAssertEqual(input.value as? String, afterSpeech)
+        input.typeText("!")
+        XCTAssertEqual(input.value as? String, afterSpeech + "!")
+        XCTAssertTrue(keyboard.exists)
+        capture("续说-项目页-长文键盘持续显示", in: app)
+        send.tap()
+
+        XCTAssertTrue(app.staticTexts["4 个念头 · 已删除 1"].waitForExistence(timeout: 5))
+    }
+
+    /// 在选择前后留出外部 simctl 读取真实剪贴板的核对窗口。
+    func testDeltaClipboardRequiresExplicitSelection() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_STORE"] = UUID().uuidString
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_SAMPLE"] = "locked-review"
+        app.launch()
+        app.buttons["home-menu"].tap()
+        named(drawerProjects(app), "书房").tap()
+        openProjectCopy(in: app)
+        XCTAssertTrue(app.buttons["copy-project-all"].waitForExistence(timeout: 4))
+        print("DELTA_CLIPBOARD_BEFORE_SELECTION")
+        fflush(stdout)
+        Thread.sleep(forTimeInterval: 5)
+        app.buttons["copy-project-all"].tap()
+        XCTAssertTrue(app.staticTexts["已复制 4 条念头"].waitForExistence(timeout: 3))
+        print("DELTA_CLIPBOARD_AFTER_SELECTION")
+        fflush(stdout)
+        Thread.sleep(forTimeInterval: 5)
+        XCTAssertFalse(app.staticTexts["已复制 4 条念头"].exists)
+    }
+
+    /// 大字号下长项目名、三个复制选项和取消均能完整访问。
+    func testDeltaCopyWithLargeTextAndLongProjectName() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_STORE"] = UUID().uuidString
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        openHomeDrawer(app)
+        let create = app.buttons["new-project"]
+        XCTAssertTrue(create.waitForExistence(timeout: 6))
+        create.tap()
+        let name = app.textFields["project-name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 4))
+        name.tap()
+        name.typeText("Reading plan")
+        let save = app.buttons["save-project"]
+        if !save.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(save.isEnabled)
+        save.tap()
+        app.buttons["home-menu"].tap()
+        let entry = named(drawerProjects(app), "Reading plan")
+        XCTAssertTrue(entry.waitForExistence(timeout: 4))
+        entry.tap()
+        openProjectCopy(in: app)
+        XCTAssertTrue(app.buttons["copy-project-all"].waitForExistence(timeout: 4))
+        for identifier in ["copy-project-all", "copy-project-active", "copy-project-ideas"] {
+            let option = app.buttons[identifier]
+            for _ in 0..<4 {
+                if option.isHittable { break }
+                app.scrollViews.element(boundBy: app.scrollViews.count - 1).swipeUp()
             }
-            app.terminate()
+            XCTAssertTrue(option.isHittable)
         }
-        XCTAssertTrue(fitted, "用于走查的三项目与五念头须完整位于同一屏")
-        XCTAssertTrue(app.staticTexts["选择"].exists)
-        XCTAssertFalse(app.scrollViews["idea-canvas"].exists)
-        capture("锁定稿首页", in: app)
+        capture("增量05大字号长项目名", in: app)
+        XCTAssertTrue(app.buttons["project-actions"].waitForExistence(timeout: 4))
+    }
 
-        app.buttons[labels[5]].tap()
-        XCTAssertTrue(app.staticTexts["3 个念头"].waitForExistence(timeout: 5))
-        XCTAssertEqual(app.buttons["copy-project"].label, "复制")
-        XCTAssertTrue(app.buttons["已删除 1"].exists)
+    /// 空白区域可以右滑打开抽屉，新建表单回到首页后可在抽屉看到项目。
+    func testDeltaHomeMenuAndNewProject() {
+        continueAfterFailure = false
+        let app = launchList()
+        XCTAssertTrue(app.buttons["home-menu"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["new-project"].exists)
+        app.buttons["home-new-project"].tap()
+        XCTAssertTrue(app.textFields["project-name"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.staticTexts["取个短名，让它轻轻停住。"].exists)
+        capture("01-新建项目无圆预览", in: app)
+        app.buttons["关闭"].tap()
+        swipeOpenHomeDrawer(app)
+        XCTAssertTrue(app.buttons["本机数据导出"].exists)
+        XCTAssertTrue(app.buttons["关于"].exists)
+        XCTAssertFalse(app.staticTexts["轻柔漂浮"].exists)
+        XCTAssertFalse(app.buttons["未归类念头"].exists)
+        capture("09-空白处右滑打开项目菜单", in: app)
+        app.buttons["关闭项目菜单"].tap()
+        XCTAssertFalse(app.buttons["menu-close"].exists)
+        openHomeDrawer(app)
+        app.buttons["new-project"].tap()
+        let name = app.textFields["project-name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 4))
+        name.tap()
+        name.typeText("Delta")
+        app.buttons["save-project"].tap()
+        openHomeDrawer(app)
+        XCTAssertTrue(named(drawerProjects(app), "Delta").waitForExistence(timeout: 4))
+        XCTAssertEqual(drawerProjects(app).count, 1)
+    }
+
+    /// 四方向只展开轻文字，再点才执行，取消彻底删除保持数据。
+    func testDeltaProjectActionsAndCounts() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_STORE"] = UUID().uuidString
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_SAMPLE"] = "locked-review"
+        app.launch()
+        app.buttons["home-menu"].tap()
+        named(drawerProjects(app), "书房").tap()
+        let count = app.staticTexts["project-count"]
+        XCTAssertTrue(count.waitForExistence(timeout: 4))
+        XCTAssertEqual(count.label, "3 个念头 · 已删除 1")
+        capture("增量06和08创建顺序与双计数", in: app)
+        openProjectCopy(in: app)
+        capture("增量05复制选项内容适配", in: app)
+        let active = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "比较几家装修报价。")).firstMatch
+        active.swipeLeft()
+        XCTAssertTrue(app.buttons["project-swipe-delete"].waitForExistence(timeout: 4))
+        XCTAssertEqual(count.label, "3 个念头 · 已删除 1")
+        capture("增量07有效行左滑删除", in: app)
+        app.buttons["project-swipe-delete"].tap()
+        XCTAssertTrue(app.buttons["已删除 2"].waitForExistence(timeout: 4))
+        XCTAssertEqual(count.label, "2 个念头 · 已删除 2")
+        app.buttons["已删除 2"].tap()
+        let deleted = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH %@", "比较几家装修报价。")).firstMatch
+        XCTAssertTrue(deleted.waitForExistence(timeout: 4))
         XCTAssertFalse(app.buttons["恢复"].exists)
-        let shortCard = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "比较几家装修报价。")).firstMatch
-        let longCard = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "量一下书桌尺寸，")).firstMatch
-        XCTAssertTrue(shortCard.isHittable && longCard.isHittable)
-        XCTAssertGreaterThan(longCard.frame.height - shortCard.frame.height, 14, "短正文不应占用第二行的高度")
-        capture("锁定稿项目页", in: app)
-
-        app.descendants(matching: .any)["project-header"].firstMatch.tap()
-        XCTAssertTrue(app.textFields["project-name"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["删除项目"].exists)
+        XCTAssertFalse(app.buttons["彻底删除"].exists)
+        deleted.swipeLeft()
+        XCTAssertTrue(app.buttons["project-swipe-purge"].waitForExistence(timeout: 4))
+        capture("增量07已删除行左滑彻底删除", in: app)
+        app.buttons["project-swipe-purge"].tap()
+        XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 4))
+        app.alerts.buttons["取消"].tap()
+        XCTAssertTrue(deleted.exists)
+        deleted.swipeRight()
+        XCTAssertTrue(app.buttons["project-swipe-restore"].waitForExistence(timeout: 4))
+        capture("增量07已删除行右滑恢复", in: app)
+        app.buttons["project-swipe-restore"].tap()
+        XCTAssertTrue(active.waitForExistence(timeout: 4))
+        XCTAssertEqual(count.label, "3 个念头 · 已删除 1")
+        active.swipeRight()
+        XCTAssertTrue(app.buttons["project-swipe-move"].waitForExistence(timeout: 4))
+        capture("增量07有效行右滑移到未分类", in: app)
+        app.buttons["project-swipe-move"].tap()
+        XCTAssertEqual(count.label, "2 个念头 · 已删除 1")
+        XCTAssertFalse(app.textViews["idea-editor"].exists)
     }
 
     /// 用已有项目验证三种复制和先滑开、后点击的动作。
@@ -123,19 +1204,15 @@ final class ThoughtBoardUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment["THOUGHT_BOARD_UI_TEST_STORE"] = UUID().uuidString
         app.launchEnvironment["THOUGHT_BOARD_UI_TEST_SAMPLE"] = "locked-review"
-        app.launchArguments += ["-driftEnabled", "NO"]
         app.launch()
         app.buttons["home-menu"].tap()
-        let project = app.buttons["书房，3 个念头"]
+        let project = named(drawerProjects(app), "书房")
         XCTAssertTrue(project.waitForExistence(timeout: 5))
         project.tap()
-        XCTAssertTrue(app.staticTexts["3 个念头"].waitForExistence(timeout: 5))
-        app.buttons["copy-project"].tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "3 个念头 · 已删除")).firstMatch.waitForExistence(timeout: 5))
+        openProjectCopy(in: app)
         let all = app.buttons["copy-project-all"]
         XCTAssertTrue(all.waitForExistence(timeout: 4))
-        XCTAssertEqual(all.value as? String, "3 条有效，1 条已删除")
-        XCTAssertEqual(app.buttons["copy-project-active"].value as? String, "3 个念头，不含已删除")
-        XCTAssertEqual(app.buttons["copy-project-ideas"].value as? String, "仅复制 3 条有效念头")
         capture("项目三种复制选项", in: app)
         all.tap()
         XCTAssertTrue(app.staticTexts["已复制 4 条念头"].waitForExistence(timeout: 3))
@@ -145,268 +1222,692 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertTrue(active.waitForExistence(timeout: 4))
         active.swipeLeft()
         XCTAssertTrue(app.buttons["project-swipe-delete"].waitForExistence(timeout: 4))
-        XCTAssertTrue(app.staticTexts["3 个念头"].exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "3 个念头 · 已删除")).firstMatch.exists)
         capture("项目滑开删除", in: app)
         app.buttons["project-swipe-delete"].tap()
-        XCTAssertTrue(app.staticTexts["2 个念头"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "2 个念头 · 已删除")).firstMatch.waitForExistence(timeout: 4))
         app.buttons["已删除 2"].tap()
         let deleted = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH %@", note)).firstMatch
         XCTAssertTrue(deleted.waitForExistence(timeout: 4))
         deleted.swipeRight()
         XCTAssertTrue(app.buttons["project-swipe-restore"].waitForExistence(timeout: 4))
-        XCTAssertTrue(app.staticTexts["2 个念头"].exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "2 个念头 · 已删除")).firstMatch.exists)
         app.buttons["project-swipe-restore"].tap()
-        XCTAssertTrue(app.staticTexts["3 个念头"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "3 个念头 · 已删除")).firstMatch.waitForExistence(timeout: 4))
 
         active.swipeRight()
         XCTAssertTrue(app.buttons["project-swipe-move"].waitForExistence(timeout: 4))
-        XCTAssertTrue(app.staticTexts["3 个念头"].exists)
-        capture("项目滑开移回画布", in: app)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "3 个念头 · 已删除")).firstMatch.exists)
+        capture("项目滑开移到未分类", in: app)
         app.buttons["project-swipe-move"].tap()
-        XCTAssertTrue(app.staticTexts["2 个念头"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "2 个念头 · 已删除")).firstMatch.waitForExistence(timeout: 4))
     }
 
-    /// 定稿的批量模式独立验收，待定的项目页入口不改变。
+    /// 复制选项跟随真实草稿内容，弹出键盘本身不改变显隐。
+    func testProjectCopyControlsFollowDraft() {
+        continueAfterFailure = false
+        let app = launchProjectSample()
+        let all = app.buttons["copy-project-all"]
+        let active = app.buttons["copy-project-active"]
+        let ideas = app.buttons["copy-project-ideas"]
+        let input = app.textViews["project-idea-input"]
+        openProjectCopy(in: app)
+        XCTAssertGreaterThanOrEqual(all.frame.height, 44)
+        XCTAssertLessThan(all.frame.midX, active.frame.midX)
+        XCTAssertLessThan(active.frame.midX, ideas.frame.midX)
+        capture("20-项目详情空稿直接复制", in: app)
+        all.tap()
+        XCTAssertTrue(app.staticTexts["已复制 4 条念头"].waitForExistence(timeout: 3))
+        active.tap()
+        XCTAssertTrue(app.staticTexts["已复制 3 条念头"].waitForExistence(timeout: 3))
+        let toast = app.staticTexts["已复制 3 条念头"]
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !toast.exists }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed)
+        ideas.tap()
+        XCTAssertTrue(toast.waitForExistence(timeout: 3))
+        input.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(ideas.isHittable)
+        capture("21-键盘打开空稿仍显示复制", in: app)
+        input.typeText("x")
+        XCTAssertFalse(all.exists)
+        XCTAssertFalse(active.exists)
+        XCTAssertFalse(ideas.exists)
+        capture("22-键盘打开有稿隐藏复制", in: app)
+        input.typeText(XCUIKeyboardKey.delete.rawValue)
+        XCTAssertTrue(ideas.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+    }
+
+    /// 使用实际拖放手势，核对显示顺序、失败提示和重新启动后的保存结果。
+    func testProjectDragOrderPersistsAndFailedSaveRollsBack() {
+        continueAfterFailure = false
+        let app = launchProjectSample(failNextSave: true)
+        let third = "量一下书桌尺寸，\n看看窗边能不能放下小书架。"
+        let oldFirst = app.buttons["第01条，想要一盏暖一点的落地灯。"]
+        let newFirst = app.buttons["第01条，\(third)"]
+        let handles = app.descendants(matching: .any).matching(identifier: "project-reorder-handle")
+        XCTAssertTrue(oldFirst.waitForExistence(timeout: 5))
+        XCTAssertEqual(handles.count, 3)
+        func dragThirdToFirst() {
+            let source = handles.element(boundBy: 2)
+            XCTAssertTrue(source.isHittable)
+            let destination = oldFirst.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.55))
+            source.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .press(forDuration: 0.75, thenDragTo: destination, withVelocity: .slow, thenHoldForDuration: 0.35)
+        }
+        dragThirdToFirst()
+        XCTAssertTrue(app.staticTexts["没能保存排序，已保留原顺序。"].waitForExistence(timeout: 5))
+        XCTAssertTrue(oldFirst.exists)
+        capture("23-排序失败原顺序保留", in: app)
+        dragThirdToFirst()
+        XCTAssertTrue(newFirst.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["project-batch-cancel"].exists)
+        capture("24-拖动后顺序", in: app)
+        app.terminate()
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_BATCH_SAVE_FAILURE"] = nil
+        app.launch()
+        openHomeDrawer(app)
+        named(drawerProjects(app), "书房").tap()
+        XCTAssertTrue(newFirst.waitForExistence(timeout: 5))
+        capture("25-重启后保留排序", in: app)
+    }
+
+    func testProjectDragOrderCanBeUndoneAndSurvivesRelaunch() {
+        continueAfterFailure = false
+        let app = launchProjectSample()
+        let oldFirst = app.buttons["第01条，想要一盏暖一点的落地灯。"]
+        let newFirst = app.buttons["第01条，量一下书桌尺寸，\n看看窗边能不能放下小书架。"]
+        let handles = app.descendants(matching: .any).matching(identifier: "project-reorder-handle")
+        XCTAssertTrue(oldFirst.waitForExistence(timeout: 5))
+        handles.element(boundBy: 2).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.75, thenDragTo: oldFirst.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.55)),
+                   withVelocity: .slow, thenHoldForDuration: 0.35)
+        let undo = app.buttons["撤销"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 4))
+        XCTAssertTrue(newFirst.exists)
+        capture("排序01-拖动后提示可撤销", in: app)
+        undo.tap()
+        XCTAssertTrue(oldFirst.waitForExistence(timeout: 4))
+        app.terminate()
+        app.launch()
+        openHomeDrawer(app)
+        named(drawerProjects(app), "书房").tap()
+        XCTAssertTrue(oldFirst.waitForExistence(timeout: 5))
+        XCTAssertFalse(newFirst.exists)
+        capture("排序02-重开后仍为拖动前的顺序", in: app)
+    }
+
+    /// 用正式菜单走查零选、复选框、全选、取消确认与成功后的双计数。
     func testProjectBatchSelectionAndRecoverableDeletion() {
         continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_STORE"] = UUID().uuidString
-        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_SAMPLE"] = "locked-review"
-        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_BATCH"] = "1"
-        app.launchArguments += ["-driftEnabled", "NO"]
-        app.launch()
-        app.buttons["home-menu"].tap()
-        let project = app.buttons["书房，3 个念头"]
-        XCTAssertTrue(project.waitForExistence(timeout: 5))
-        project.tap()
-        XCTAssertTrue(app.buttons["project-batch-cancel"].waitForExistence(timeout: 5))
-        let delete = app.buttons["project-batch-delete"]
-        XCTAssertFalse(delete.isEnabled)
+        let app = launchProjectSample()
+        let count = app.staticTexts["project-count"]
+        app.buttons["project-deleted-toggle"].tap()
+        let deletedText = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "已删除，第")).firstMatch
+        XCTAssertTrue(deletedText.waitForExistence(timeout: 4))
 
+        let actionMenu = app.buttons["project-actions"]
+        XCTAssertGreaterThanOrEqual(actionMenu.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(actionMenu.frame.height, 44)
+        actionMenu.tap()
+        let remove = app.buttons["删除项目"]
+        XCTAssertTrue(remove.waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["选择"].exists)
+        XCTAssertFalse(app.buttons["复制"].exists)
+        capture("01-项目三个点仅删除项目", in: app)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5)).tap()
+
+        let delete = app.buttons["project-batch-delete"]
+        let all = app.buttons["project-batch-toggle-all"]
+        let cancel = app.buttons["project-batch-cancel"]
         let note = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "比较几家装修报价。")).firstMatch
-        note.tap()
+        note.press(forDuration: 0.8)
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        XCTAssertTrue(note.isSelected)
         XCTAssertTrue(app.staticTexts["已选 1"].exists)
+        XCTAssertFalse(app.buttons["copy-project-all"].exists)
+        capture("01b-长按默认选中", in: app)
         note.tap()
-        XCTAssertTrue(app.staticTexts["已选 0"].exists)
-        app.buttons["全选"].tap()
+        XCTAssertFalse(delete.isEnabled)
+        XCTAssertFalse(deletedText.exists)
+        let deletedToggle = app.buttons["project-deleted-toggle"]
+        XCTAssertTrue(deletedToggle.exists)
+        XCTAssertFalse(deletedToggle.isEnabled)
+        XCTAssertEqual(deletedToggle.value as? String, "已收起")
+        XCTAssertFalse(app.textViews["project-idea-input"].exists)
+        XCTAssertEqual(count.label, "3 个念头 · 已删除 1")
+        capture("02-项目零选", in: app)
+
+        note.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 28, dy: 24)).tap()
+        XCTAssertTrue(note.isSelected)
+        XCTAssertTrue(app.staticTexts["已选 1"].exists)
+        XCTAssertFalse(app.textViews["idea-editor"].exists)
+        note.swipeLeft()
+        note.swipeRight()
+        XCTAssertTrue(app.staticTexts["已选 1"].exists)
+        XCTAssertFalse(app.buttons["project-swipe-delete"].exists)
+        XCTAssertFalse(app.buttons["project-swipe-move"].exists)
+        XCTAssertFalse(app.textViews["idea-editor"].exists)
+        capture("03-项目部分选中", in: app)
+        cancel.tap()
+        XCTAssertTrue(deletedText.waitForExistence(timeout: 4))
+        XCTAssertEqual(count.label, "3 个念头 · 已删除 1")
+        capture("04-取消多选零删除并恢复原展开", in: app)
+
+        openProjectSelection(in: app)
+        all.tap()
+        XCTAssertEqual(all.label, "取消全选")
         XCTAssertTrue(app.staticTexts["已选 3"].exists)
-        XCTAssertTrue(delete.isEnabled)
-        capture("项目批量全选", in: app)
+        XCTAssertFalse(deletedText.exists)
+        capture("05-项目全选", in: app)
+        all.tap()
+        XCTAssertTrue(app.staticTexts["已选 0"].exists)
+        XCTAssertFalse(delete.isEnabled)
+        all.tap()
+        delete.tap()
+        let alert = app.alerts["删除这 3 个念头？"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 4))
+        XCTAssertTrue(alert.staticTexts["之后可在已删除中恢复。"].exists)
+        capture("06-批量删除确认", in: app)
+        alert.buttons["取消"].tap()
+        XCTAssertTrue(app.staticTexts["已选 3"].exists)
+        XCTAssertEqual(count.label, "3 个念头 · 已删除 1")
 
         delete.tap()
-        XCTAssertTrue(app.buttons["copy-project"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["0 个念头"].exists)
-        app.buttons["已删除 4"].tap()
-        let restore = app.buttons["恢复"].firstMatch
+        alert.buttons["删除"].tap()
+        XCTAssertTrue(actionMenu.waitForExistence(timeout: 5))
+        XCTAssertEqual(count.label, "0 个念头 · 已删除 4")
+        XCTAssertTrue(app.textViews["project-idea-input"].exists)
+        XCTAssertTrue(deletedText.waitForExistence(timeout: 4))
+        capture("07-批量删除后恢复原列表", in: app)
+        deletedText.swipeRight()
+        let restore = app.buttons["project-swipe-restore"].firstMatch
         XCTAssertTrue(restore.waitForExistence(timeout: 5))
         restore.tap()
-        XCTAssertTrue(app.staticTexts["1 个念头"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["已删除 3"].exists)
+        XCTAssertEqual(count.label, "1 个念头 · 已删除 3")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "第01条，")).firstMatch.exists)
     }
 
-    /// 用同一批数据库记录重开两次，验证散落位置改变并留存两张首页图。
-    func testColdStartScreenshots() {
+    /// 在第二屏打开及取消多选，检查同一张卡片继续停在原来的位置。
+    func testProjectBatchKeepsScrollPosition() {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["THOUGHT_BOARD_UI_TEST_STORE"] = UUID().uuidString
-        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_SAMPLE"] = "1"
-        app.launchArguments += ["-driftEnabled", "YES"]
-        let labels = ["未归类念头，留一点空白", "未归类念头，下楼买一束花", "未归类念头，给朋友回一封信",
-                      "未归类念头，找个下午去看海", "未归类念头，记下今天那家好喝的咖啡店",
-                      "项目，书房，3 个念头", "项目，周末，1 个念头"]
-
-        var screenshots: [[CGRect]] = []
-        // 走查图取完整显示同一批示例节点的两次冷启动。
-        for _ in 0..<6 {
-            app.launch()
-            if let frames = visibleFrames(of: labels, in: app) {
-                let different = screenshots.first.map { first in
-                    zip(first, frames).filter { before, after in
-                        hypot(before.midX - after.midX, before.midY - after.midY) > 28
-                    }.count >= 3
-                } ?? true
-                if different {
-                    capture(screenshots.isEmpty ? "冷启动首页一" : "冷启动首页二", in: app)
-                    screenshots.append(frames)
-                    if screenshots.count == 2 { break }
-                }
-            }
-            app.terminate()
-            XCTAssertTrue(app.wait(for: .notRunning, timeout: 5))
-        }
-        XCTAssertEqual(screenshots.count, 2)
-    }
-
-    /// 稀疏画布同时出现游走和独立呼吸。
-    func testSparseCanvasBreathesAndDrifts() {
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_STORE"] = UUID().uuidString
-        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_SAMPLE"] = "sparse-motion"
-        app.launchArguments += ["-driftEnabled", "YES"]
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_SAMPLE"] = "long-project"
         app.launch()
-        let idea = app.buttons["未归类念头，留一点空白"]
-        let project = app.buttons["项目，书房，0 个念头"]
-        XCTAssertTrue(idea.waitForExistence(timeout: 7))
-        XCTAssertTrue(project.exists)
-        let initialIdea = idea.frame
-        let initialProject = project.frame
-        let moving = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            let i = idea.frame
-            let p = project.frame
-            return hypot(i.midX - initialIdea.midX, i.midY - initialIdea.midY) > 2
-                && hypot(p.midX - initialProject.midX, p.midY - initialProject.midY) > 2
-                && abs(i.width - initialIdea.width) > 1
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [moving], timeout: 12), .completed, "念头和项目都应游走，念头同时独立呼吸")
-        capture("稀疏画布呼吸与游走", in: app)
-        idea.tap()
-        XCTAssertTrue(app.textViews["idea-editor"].waitForExistence(timeout: 5))
-    }
-
-    /// 已有数据也能轻点跟手归类，松手后计数只增加一次。
-    func testTouchAndDragAssignsExistingIdeaOnce() {
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_STORE"] = UUID().uuidString
-        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_SAMPLE"] = "sparse-motion"
-        app.launchArguments += ["-driftEnabled", "NO"]
-        app.launch()
-        let idea = app.buttons["未归类念头，留一点空白"]
-        let project = app.buttons["项目，书房，0 个念头"]
-        XCTAssertTrue(idea.waitForExistence(timeout: 6))
-        XCTAssertTrue(project.isHittable)
-        idea.press(forDuration: 0.01, thenDragTo: project, withVelocity: .slow, thenHoldForDuration: 0.28)
-        let updated = app.buttons["项目，书房，1 个念头"]
-        XCTAssertTrue(updated.waitForExistence(timeout: 5))
-        XCTAssertFalse(idea.exists)
-        updated.tap()
-        XCTAssertTrue(app.staticTexts["1 个念头"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["第01条，留一点空白"].exists)
-        capture("跟手归类后的项目计数", in: app)
-    }
-
-    /// 一屏放不下时仍可从菜单打开未在画布上显示的原始记录。
-    func testOverflowIsAccessibleFromMenuWithoutScrollingHome() throws {
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_STORE"] = UUID().uuidString
-        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_SAMPLE"] = "overflow"
-        app.launchArguments += ["-driftEnabled", "NO"]
-        app.launch()
-        let canvas = app.descendants(matching: .any)["idea-canvas"].firstMatch
-        XCTAssertTrue(canvas.waitForExistence(timeout: 7))
-        let notes = (1...52).map { String(format: "容量测试 %02d", $0) }
-        let visible = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "未归类念头，容量测试"))
-        XCTAssertTrue(visible.firstMatch.waitForExistence(timeout: 7))
-        XCTAssertLessThan(visible.count, notes.count)
-        XCTAssertFalse(app.scrollViews["idea-canvas"].exists)
-        capture("首页过满固定画布", in: app)
-        let omitted = try XCTUnwrap(notes.reversed().first { !app.buttons["未归类念头，\($0)"].exists })
-
+        XCTAssertTrue(app.buttons["home-menu"].waitForExistence(timeout: 5))
         app.buttons["home-menu"].tap()
-        let unassigned = app.buttons["open-unassigned"]
-        XCTAssertTrue(unassigned.waitForExistence(timeout: 5))
-        unassigned.tap()
-        let entry = app.buttons["未归类念头，\(omitted)"]
-        for _ in 0..<14 where !entry.isHittable { app.scrollViews.firstMatch.swipeUp() }
-        XCTAssertTrue(entry.isHittable)
-        entry.tap()
-        let editor = app.textViews["idea-editor"]
-        XCTAssertTrue(editor.waitForExistence(timeout: 5))
-        XCTAssertEqual(editor.value as? String, omitted)
+        named(drawerProjects(app), "书房").tap()
+        let menu = app.buttons["project-actions"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        app.scrollViews.firstMatch.swipeUp()
+        let visibleRow = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "第"))
+            .allElementsBoundByIndex.first { $0.isHittable && (240...540).contains($0.frame.midY) }
+        guard let visibleRow else { XCTFail("未找到第二屏可见卡片"); return }
+        let originalY = visibleRow.frame.midY
+        let label = visibleRow.label
+        visibleRow.press(forDuration: 0.8)
+        XCTAssertTrue(app.buttons["project-batch-cancel"].waitForExistence(timeout: 4))
+        let sameRow = app.buttons[label]
+        XCTAssertTrue(sameRow.isHittable)
+        XCTAssertEqual(sameRow.frame.midY, originalY, accuracy: 2)
+        capture("16-多选保留滚动位置", in: app)
+        app.buttons["project-batch-cancel"].tap()
+        XCTAssertEqual(sameRow.frame.midY, originalY, accuracy: 2)
     }
 
-    /// 一次按住说出两句，正常松手后自动保存为同一条念头。
-    func testHoldVoiceSavesOnceOnRelease() {
+    /// 使用隔离存储中的一次保存失败，验证旧快照、选择集和后续重试。
+    func testProjectBatchSaveFailureKeepsSelection() {
         continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_STORE"] = UUID().uuidString
-        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_VOICE"] = "1"
-        app.launchArguments += ["-driftEnabled", "NO"]
-        app.launch()
-        let mic = app.buttons["capture-voice"]
-        XCTAssertTrue(mic.waitForExistence(timeout: 6))
-        mic.press(forDuration: 1.1)
-        let ideas = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "未归类念头，今天去超市"))
-        XCTAssertTrue(ideas.firstMatch.waitForExistence(timeout: 5))
-        XCTAssertEqual(ideas.count, 1)
-        app.buttons["home-menu"].tap()
-        app.buttons["open-unassigned"].tap()
-        let entry = app.descendants(matching: .any)["unassigned-ideas"].buttons.matching(
-            NSPredicate(format: "label BEGINSWITH %@", "未归类念头，今天去超市")
-        ).firstMatch
-        XCTAssertTrue(entry.waitForExistence(timeout: 4))
-        entry.tap()
-        let editor = app.textViews["idea-editor"]
-        XCTAssertTrue(editor.waitForExistence(timeout: 4))
-        XCTAssertEqual(editor.value as? String, "今天去超市\n回来买杯咖啡")
+        let app = launchProjectSample(failNextSave: true)
+        openProjectSelection(in: app)
+        app.buttons["project-batch-toggle-all"].tap()
+        let delete = app.buttons["project-batch-delete"]
+        delete.tap()
+        app.alerts["删除这 3 个念头？"].buttons["删除"].tap()
+        XCTAssertTrue(app.staticTexts["没能保存，念头还在这里。"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["已选 3"].exists)
+        XCTAssertEqual(app.staticTexts["project-count"].label, "3 个念头 · 已删除 1")
+        capture("08-批量保存失败保留选择与计数", in: app)
+        delete.tap()
+        app.alerts["删除这 3 个念头？"].buttons["删除"].tap()
+        XCTAssertTrue(app.buttons["project-actions"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["project-count"].label, "0 个念头 · 已删除 4")
     }
 
-    /// 只有一个念头时，辅助功能的命中框仍应贴合实际气泡。
-    func testSingleCanvasNoteHasItsOwnHitFrame() {
+    /// 左缘返回先退出多选，再让 UIKit 弹出当前项目。返回键也遵守相同顺序。
+    func testProjectEdgeBackDefersRowAndExitsSelectionFirst() {
+        continueAfterFailure = false
+        let app = launchProjectSample()
+        let actionMenu = app.buttons["project-actions"]
+        let note = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "第01条，")).firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        openProjectSelection(in: app)
+        note.tap()
+        app.buttons["返回"].tap()
+        XCTAssertTrue(actionMenu.waitForExistence(timeout: 4))
+        XCTAssertEqual(app.staticTexts["project-count"].label, "3 个念头 · 已删除 1")
+        openProjectSelection(in: app)
+        note.tap()
+        capture("09-左缘返回前的选择状态", in: app)
+        let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 2, dy: note.frame.midY))
+        let end = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 260, dy: note.frame.midY))
+        start.press(forDuration: 0.01, thenDragTo: end)
+        XCTAssertTrue(actionMenu.waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["project-swipe-move"].exists)
+        XCTAssertEqual(app.staticTexts["project-count"].label, "3 个念头 · 已删除 1")
+        capture("10-左缘首次退出选择", in: app)
+        start.press(forDuration: 0.01, thenDragTo: end)
+        XCTAssertTrue(app.buttons["home-menu"].waitForExistence(timeout: 5))
+        XCTAssertFalse(actionMenu.exists)
+        capture("11-第二次左缘返回首页", in: app)
+    }
+
+    /// 走查实际系统弹层，干净内容可以下拉，语音草稿需经现有关闭入口放弃。
+    func testIdeaSheetSwipeDismissKeepsDirtyDraft() {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["THOUGHT_BOARD_UI_TEST_STORE"] = UUID().uuidString
         app.launchEnvironment["THOUGHT_BOARD_UI_TEST_SAMPLE"] = "single-note"
-        app.launchArguments += ["-driftEnabled", "NO"]
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_VOICE"] = "1"
         app.launch()
-        let idea = app.buttons["未归类念头，留一点空白"]
-        XCTAssertTrue(idea.waitForExistence(timeout: 6))
-        XCTAssertLessThan(idea.frame.width, 170)
-        XCTAssertLessThan(idea.frame.height, 180)
-        idea.tap()
-        XCTAssertTrue(app.textViews["idea-editor"].waitForExistence(timeout: 4))
+        openHomeDrawer(app)
+        named(drawerProjects(app), "书房").tap()
+        let node = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "留一点空白")).firstMatch
+        let editor = app.textViews["idea-editor"]
+        let done = app.buttons["完成"]
+        XCTAssertTrue(node.waitForExistence(timeout: 5))
+        node.tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        swipeDownFromIdeaSheet(app, done: done)
+        XCTAssertTrue(node.waitForExistence(timeout: 5))
+        XCTAssertFalse(editor.exists)
+        capture("12-无修改弹层可下拉关闭", in: app)
+        node.tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        app.buttons["idea-edit-voice"].press(forDuration: 0.8)
+        XCTAssertEqual(editor.value as? String, "留一点空白今天去超市回来买杯咖啡")
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        swipeDownFromIdeaSheet(app, done: done)
+        XCTAssertTrue(editor.exists)
+        XCTAssertEqual(editor.value as? String, "留一点空白今天去超市回来买杯咖啡")
+        capture("13-下拉保留未提交编辑草稿", in: app)
+        let close = app.buttons["关闭编辑"]
+        if !close.isHittable { app.swipeUp() }
+        close.tap()
+        app.buttons["放弃修改"].tap()
+        XCTAssertTrue(node.waitForExistence(timeout: 5))
+        XCTAssertFalse(editor.exists)
     }
 
-    /// 写满后仍停在第一页，手动滑到下一页时键盘和完整草稿都在。
-    func testLongDraftTurnsPageOnlyOnSwipe() {
+    private func swipeDownFromIdeaSheet(_ app: XCUIApplication, done: XCUIElement) {
+        let start = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: app.frame.midX, dy: done.frame.minY - 17))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.87))
+        start.press(forDuration: 0.01, thenDragTo: end)
+    }
+
+    private func launchProjectSample(failNextSave: Bool = false) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_STORE"] = UUID().uuidString
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_SAMPLE"] = "locked-review"
+        if failNextSave { app.launchEnvironment["THOUGHT_BOARD_UI_TEST_BATCH_SAVE_FAILURE"] = "1" }
+        app.launch()
+        XCTAssertTrue(app.buttons["home-menu"].waitForExistence(timeout: 6))
+        app.buttons["home-menu"].tap()
+        named(drawerProjects(app), "书房").tap()
+        XCTAssertTrue(app.buttons["project-actions"].waitForExistence(timeout: 5))
+        return app
+    }
+
+    private func openProjectSelection(in app: XCUIApplication) {
+        let rows = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "第"))
+        guard let visible = rows.allElementsBoundByIndex.first(where: \.isHittable) else {
+            XCTFail("找不到可长按的有效念头")
+            return
+        }
+        visible.press(forDuration: 0.8)
+        XCTAssertTrue(app.buttons["project-batch-cancel"].waitForExistence(timeout: 4))
+    }
+
+    private func openProjectCopy(in app: XCUIApplication) {
+        XCTAssertTrue(app.buttons["copy-project-all"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["copy-project-active"].isHittable)
+        XCTAssertTrue(app.buttons["copy-project-ideas"].isHittable)
+    }
+
+    /// 入口只打开页面，三次松手仍是草稿，勾选后仅保存一次。
+    func testHoldVoiceKeepsDraftUntilExplicitSave() {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["THOUGHT_BOARD_UI_TEST_STORE"] = UUID().uuidString
-        app.launchArguments += ["-driftEnabled", "NO"]
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_SAMPLE"] = "locked-review"
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_VOICE"] = "1"
         app.launch()
-        let input = app.textViews["idea-input"]
-        XCTAssertTrue(input.waitForExistence(timeout: 6))
-        input.tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-        let draft = (1...34).map { "Line \($0)" }.joined(separator: "\n")
-        input.typeText(draft)
-        let page = app.descendants(matching: .any)["idea-input-page"].firstMatch
-        XCTAssertTrue(page.waitForExistence(timeout: 5))
-        XCTAssertEqual(page.label, "第1页")
-        XCTAssertEqual(input.value as? String, draft, "翻页前的共享草稿应完整保留所有输入")
-        input.swipeUp()
-        let nextPage = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in page.label == "第2页" }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [nextPage], timeout: 4), .completed)
-        XCTAssertTrue(app.keyboards.firstMatch.exists)
-        capture("长文手动翻到第二页", in: app)
-        app.descendants(matching: .any)["save-text"].firstMatch.tap()
-        let idea = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Line 34")).firstMatch
-        XCTAssertTrue(idea.waitForExistence(timeout: 6))
-        idea.tap()
-        let editor = app.textViews["idea-editor"]
-        XCTAssertTrue(editor.waitForExistence(timeout: 4))
-        XCTAssertEqual(editor.value as? String, draft)
+        let menu = app.buttons["home-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 6))
+        menu.tap()
+        named(drawerProjects(app), "书房").tap()
+        let mic = app.buttons["capture-voice"]
+        let send = app.buttons["save-text"]
+        let input = app.textViews["project-idea-input"]
+        let originalCount = app.staticTexts["3 个念头 · 已删除 1"]
+        XCTAssertTrue(mic.waitForExistence(timeout: 6))
+        XCTAssertFalse(send.isEnabled)
+        for index in 1...3 {
+            mic.press(forDuration: 0.7)
+            XCTAssertTrue(originalCount.exists)
+            XCTAssertEqual(input.value as? String, String(repeating: "今天去超市回来买杯咖啡", count: index))
+            XCTAssertFalse(app.keyboards.firstMatch.exists)
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in send.isEnabled }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 4), .completed)
+        }
+        capture("01-项目三次松手同一草稿且仍为3条", in: app)
+        send.tap()
+        XCTAssertTrue(app.staticTexts["4 个念头 · 已删除 1"].waitForExistence(timeout: 5))
+        XCTAssertFalse(send.isEnabled)
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label ENDSWITH %@",
+            String(repeating: "今天去超市回来买杯咖啡", count: 3))).count, 1)
+        capture("01-明确发送后只新增一条", in: app)
     }
 
-    /// 获取首屏上的真实控件位置，便于区分慢漂移和冷启动重排。
-    private func visibleFrames(of labels: [String], in app: XCUIApplication) -> [CGRect]? {
-        let nodes = app.buttons.matching(NSPredicate(format: "label IN %@", labels))
-        XCTAssertTrue(nodes.firstMatch.waitForExistence(timeout: 7))
-        let canvas = app.descendants(matching: .any)["idea-canvas"].firstMatch
-        guard canvas.exists else { return nil }
-        let viewport = canvas.frame
-        var frames: [CGRect] = []
-        for label in labels {
-            let node = app.buttons[label]
-            guard node.exists, node.isHittable else { return nil }
-            let frame = node.frame
-            let minHeight: CGFloat = 38
-            guard frame.height >= minHeight, viewport.insetBy(dx: 0, dy: 2).contains(frame) else { return nil }
-            frames.append(frame)
+    func testEditingVoiceReplacesSelectedWordAndDoneCommits() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_STORE"] = UUID().uuidString
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_VOICE"] = "1"
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_SAMPLE"] = "single-note"
+        app.launch()
+        openHomeDrawer(app)
+        named(drawerProjects(app), "书房").tap()
+        let input = app.textViews["project-idea-input"]
+        let original = "start middle end"
+        XCTAssertTrue(input.waitForExistence(timeout: 6))
+        input.tap()
+        input.typeText(original)
+        app.buttons["save-text"].tap()
+        let saved = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", original)).firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 5))
+        saved.tap()
+        let editor = app.textViews["idea-editor"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["删除念头"].exists)
+        let mic = app.buttons["idea-edit-voice"]
+        XCTAssertTrue(mic.isHittable)
+        capture("14-编辑页键盘收起72点麦克风", in: app)
+        assertIdeaMicGeometry(app, mic: mic, keyboardVisible: false)
+        XCTAssertGreaterThan(mic.frame.maxY, app.frame.maxY - 100)
+        editor.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        XCTAssertTrue(mic.isHittable)
+        capture("15-编辑页键盘弹出72点麦克风", in: app)
+        assertIdeaMicGeometry(app, mic: mic, keyboardVisible: true)
+        XCTAssertLessThanOrEqual(mic.frame.maxY, keyboard.frame.minY)
+        XCTAssertLessThan(editor.frame.maxY, mic.frame.minY)
+        // 等键盘与半幅编辑页完成重新布局，再计算本行选区的触点。
+        let middleWord = editor.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+            .withOffset(CGVector(dx: 62, dy: 20))
+        middleWord.doubleTap()
+        capture("03-编辑选中原有单词", in: app)
+        app.buttons["idea-edit-voice"].press(forDuration: 0.8)
+        let dictated = "start 今天去超市回来买杯咖啡 end"
+        XCTAssertEqual(editor.value as? String, dictated)
+        XCTAssertTrue(keyboard.exists)
+        capture("续说-念头编辑-松手键盘保留", in: app)
+        let done = app.buttons["完成"]
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in done.isEnabled }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 4), .completed)
+        XCTAssertTrue(keyboard.exists)
+        editor.typeText("!")
+        let expected = "start 今天去超市回来买杯咖啡! end"
+        XCTAssertEqual(editor.value as? String, expected)
+        capture("续说-念头编辑-转写后继续输入", in: app)
+        done.tap()
+        let replaced = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", expected)).firstMatch
+        XCTAssertTrue(replaced.waitForExistence(timeout: 5))
+        replaced.tap()
+        XCTAssertEqual(editor.value as? String, expected)
+    }
+
+    /// 半幅弹层会整体缩放，允许系统过渡产生的少量尺寸差。
+    private func assertIdeaMicGeometry(_ app: XCUIApplication, mic: XCUIElement, keyboardVisible: Bool) {
+        let viewport = app.frame
+        let button = mic.frame
+        print("IDEA_MIC_GEOMETRY keyboard=\(keyboardVisible) viewport=\(viewport) mic=\(button)")
+        XCTAssertGreaterThan(button.width, 68)
+        XCTAssertEqual(button.width, button.height, accuracy: 1)
+        XCTAssertLessThanOrEqual(button.width, 72.5)
+        XCTAssertEqual(button.midX, viewport.midX, accuracy: 1)
+    }
+
+    func testProjectPaletteMatchesPreviewHomeAndRelaunch() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_STORE"] = UUID().uuidString
+        app.launch()
+        openHomeDrawer(app)
+        app.buttons["new-project"].tap()
+        let name = app.textFields["project-name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap()
+        name.typeText("Palette")
+        name.typeText("\n")
+        let node = named(drawerProjects(app), "Palette")
+        let heading = app.descendants(matching: .any)["project-header"].firstMatch
+        let sequence = ["石板蓝", "陶土", "浅陶土", "黏土", "灰褐", "鼠尾草", "石板蓝"]
+        for (index, color) in sequence.enumerated() {
+            let swatch = app.buttons[color]
+            XCTAssertTrue(swatch.waitForExistence(timeout: 5))
+            swatch.tap()
+            capture("04-预览-" + color, in: app)
+            app.buttons["save-project"].tap()
+            if index > 0 {
+                XCTAssertTrue(heading.waitForExistence(timeout: 5))
+                app.buttons["返回"].tap()
+            }
+            openHomeDrawer(app)
+            XCTAssertTrue(node.waitForExistence(timeout: 6))
+            if index == 0 { capture("04-新建首页-石板蓝", in: app) }
+            capture("04-首页-" + color, in: app)
+            node.tap()
+            XCTAssertTrue(heading.waitForExistence(timeout: 5))
+            capture("04-详情-" + color, in: app)
+            heading.tap()
+            XCTAssertTrue(swatch.waitForExistence(timeout: 5))
+            XCTAssertTrue(swatch.isSelected)
         }
-        return frames
+        app.terminate()
+        app.launch()
+        openHomeDrawer(app)
+        XCTAssertTrue(node.waitForExistence(timeout: 5))
+        capture("04-重启-首页-石板蓝", in: app)
+        node.tap()
+        heading.tap()
+        let slate = app.buttons["石板蓝"]
+        XCTAssertTrue(slate.waitForExistence(timeout: 5))
+        XCTAssertTrue(slate.isSelected)
+        capture("04-重启-编辑-石板蓝", in: app)
+    }
+
+    func testProjectDeletionFromEditSheet() {
+        continueAfterFailure = false
+        let app = launchProjectSample()
+        let heading = app.descendants(matching: .any)["project-header"].firstMatch
+        heading.tap()
+        XCTAssertTrue(app.textFields["project-name"].waitForExistence(timeout: 5))
+        app.buttons["delete-project"].tap()
+        let alert = app.alerts["删除项目？"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.staticTexts["删除后，项目和里面的念头会移入回收站，可在回收站恢复。"].exists)
+        alert.buttons["取消"].tap()
+        XCTAssertTrue(app.buttons["delete-project"].isHittable)
+        app.buttons["delete-project"].tap()
+        capture("15-编辑项目移入回收站确认", in: app)
+        alert.buttons["移入回收站"].tap()
+        openHomeDrawer(app)
+        XCTAssertFalse(named(drawerProjects(app), "书房").exists)
+        XCTAssertEqual(app.buttons["menu-project-trash"].value as? String, "1 个项目")
+    }
+
+    /// 滚过至少三屏后，键盘、逐行回看、连续转写与最终保存沿用同一份草稿。
+    func testLongDraftFillsWritingAreaAndFollowsNewInput() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_STORE"] = UUID().uuidString
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_VOICE"] = "1"
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_SAMPLE"] = "single-note"
+        app.launch()
+        openHomeDrawer(app)
+        named(drawerProjects(app), "书房").tap()
+        let input = app.textViews["project-idea-input"]
+        let keyboard = app.keyboards.firstMatch
+        let menu = app.buttons["project-actions"]
+        let send = app.buttons["save-text"]
+        let mic = app.buttons["capture-voice"]
+        let page = app.staticTexts["idea-input-page"]
+        XCTAssertTrue(input.waitForExistence(timeout: 6))
+        input.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        input.typeText("Line 01")
+        let initial = input.frame
+        let sendFrame = send.frame
+        let micFrame = mic.frame
+        capture("长文-01-短输入", in: app)
+
+        var draft = "Line 01"
+        for chunk in [2...8, 9...17, 18...34, 35...57] {
+            let added = chunk.map { String(format: "\nLine %02d", $0) }.joined()
+            input.typeText(added)
+            draft += added
+            XCTAssertEqual(input.value as? String, draft)
+            XCTAssertEqual(input.frame.width, initial.width, accuracy: 1)
+            XCTAssertEqual(send.frame, sendFrame)
+            XCTAssertEqual(mic.frame, micFrame)
+            XCTAssertTrue(send.isHittable && mic.isHittable && menu.isHittable && keyboard.exists)
+            if chunk.upperBound == 8 {
+                XCTAssertGreaterThan(input.frame.height, 140)
+                XCTAssertFalse(page.exists)
+            }
+            capture("长文-02-输入至第\(chunk.upperBound)行", in: app)
+            print("DRAFT_LAYOUT lines=\(chunk.upperBound) input=\(input.frame) menu=\(menu.frame) send=\(send.frame) mic=\(mic.frame)")
+        }
+        XCTAssertGreaterThan(input.frame.height, 340)
+        XCTAssertGreaterThanOrEqual(input.frame.minY, menu.frame.maxY)
+        XCTAssertLessThan(input.frame.minY - menu.frame.maxY, 48)
+        XCTAssertTrue(page.exists)
+        XCTAssertNotEqual(page.label, "第1页")
+        let latestLine = dockVisibleLine(page)
+        XCTAssertGreaterThan(latestLine, 33)
+
+        let start = input.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.49))
+        let end = start.withOffset(CGVector(dx: 0, dy: 44))
+        start.press(forDuration: 0.01, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.32)
+        let previousLine = dockVisibleLine(page)
+        print("DRAFT_LAYOUT small swipe latest=\(latestLine) previous=\(previousLine)")
+        XCTAssertGreaterThan(previousLine, latestLine - 4)
+        XCTAssertLessThan(previousLine, latestLine)
+        capture("长文-03-逐行回看", in: app)
+        end.press(forDuration: 0.01, thenDragTo: start, withVelocity: .slow, thenHoldForDuration: 0.32)
+        print("DRAFT_LAYOUT reverse swipe line=\(dockVisibleLine(page))")
+        XCTAssertGreaterThan(dockVisibleLine(page), previousLine)
+        capture("长文-04-逐行回到末尾", in: app)
+        input.swipeDown()
+        let afterSwipe = dockVisibleLine(page)
+        XCTAssertLessThan(afterSwipe, latestLine)
+
+        input.typeText("\nContinue at the end")
+        draft += "\nContinue at the end"
+        XCTAssertEqual(input.value as? String, draft)
+        XCTAssertGreaterThan(dockVisibleLine(page), afterSwipe)
+        capture("长文-05-回看后继续输入自动跟随", in: app)
+
+        input.swipeDown()
+        let beforeVoice = dockVisibleLine(page)
+        for number in 1...3 {
+            mic.press(forDuration: 1.3)
+            draft += "今天去超市回来买杯咖啡"
+            let target = draft
+            let complete = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                send.isEnabled && input.value as? String == target
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [complete], timeout: 6), .completed)
+            XCTAssertEqual(send.frame, sendFrame)
+            XCTAssertTrue(send.isHittable && mic.isHittable && keyboard.exists)
+            capture("长文-06-转写第\(number)次", in: app)
+        }
+        XCTAssertGreaterThan(dockVisibleLine(page), beforeVoice)
+        XCTAssertNotEqual(page.label, "第1页")
+        send.tap()
+        let idea = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Continue at the end")).firstMatch
+        XCTAssertTrue(idea.waitForExistence(timeout: 6))
+        idea.tap()
+        let saved = app.textViews["idea-editor"]
+        XCTAssertTrue(saved.waitForExistence(timeout: 4))
+        XCTAssertEqual(saved.value as? String, draft)
+        print("DRAFT_LAYOUT savedMatches=true characters=\(draft.count) lines=\(draft.split(separator: "\n").count)")
+        capture("长文-07-保存后重开核对全文", in: app)
+    }
+
+    /// 原生粘贴一次传入长正文，尾部与编辑表单中的保存结果都按全文核对。
+    @MainActor
+    func testPastingLongDraftIntoProjectKeepsAllText() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_STORE"] = UUID().uuidString
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_SAMPLE"] = "locked-review"
+        app.launch()
+        let menu = app.buttons["home-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 6))
+        menu.tap()
+        let project = named(drawerProjects(app), "书房")
+        XCTAssertTrue(project.waitForExistence(timeout: 5))
+        project.tap()
+        let input = app.textViews["project-idea-input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.tap()
+        let send = app.buttons["save-text"]
+        let mic = app.buttons["capture-voice"]
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        let sendFrame = send.frame
+        let width = input.frame.width
+        let draft = (1...58).map { "粘贴测试第\($0)行 ☀️" }.joined(separator: "\n")
+        let pasteboard = UIPasteboard.general
+        let prior = pasteboard.items
+        pasteboard.string = draft
+        defer { pasteboard.items = prior }
+        input.press(forDuration: 0.85)
+        let paste = app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", ["Paste", "粘贴"])).firstMatch
+        XCTAssertTrue(paste.waitForExistence(timeout: 5))
+        paste.tap()
+        let permission = app.buttons.matching(NSPredicate(format: "label IN %@", ["Allow Paste", "允许粘贴"])).firstMatch
+        if permission.exists { permission.tap() }
+        let pasted = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in input.value as? String == draft }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [pasted], timeout: 6), .completed)
+        let page = app.staticTexts["idea-input-page"]
+        XCTAssertTrue(page.exists)
+        XCTAssertGreaterThan(dockVisibleLine(page), 30)
+        XCTAssertGreaterThan(input.frame.height, 320)
+        XCTAssertEqual(input.frame.width, width, accuracy: 1)
+        XCTAssertEqual(send.frame, sendFrame)
+        XCTAssertTrue(send.isHittable && mic.isHittable && keyboard.exists)
+        print("DRAFT_LAYOUT project input=\(input.frame) send=\(send.frame) mic=\(mic.frame)")
+        capture("长文-项目页粘贴后", in: app)
+        send.tap()
+        let idea = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "粘贴测试第1行")).firstMatch
+        for _ in 0..<5 where !idea.isHittable { app.swipeUp() }
+        XCTAssertTrue(idea.waitForExistence(timeout: 5))
+        idea.tap()
+        let saved = app.textViews["idea-editor"]
+        XCTAssertTrue(saved.waitForExistence(timeout: 4))
+        XCTAssertEqual(saved.value as? String, draft)
+    }
+
+    /// 系统辅助功能公开当前可见行，验证轻滑只移动少量正文。
+    private func dockVisibleLine(_ counter: XCUIElement) -> Int {
+        Int((counter.value as? String ?? "").filter(\.isNumber)) ?? 0
     }
 
     private func capture(_ name: String, in app: XCUIApplication) {

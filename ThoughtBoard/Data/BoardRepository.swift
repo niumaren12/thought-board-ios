@@ -7,8 +7,10 @@ enum BoardRepositoryError: LocalizedError, Equatable {
     case blankProject
     case missingIdea
     case missingProject
+    case projectInTrash
+    case projectNotInTrash
     case invalidIdeaState
-    case projectContainsDeletedIdeas(Int)
+    case projectChangedBeforeDeletion
     case saveFailed
 
     var errorDescription: String? {
@@ -17,9 +19,11 @@ enum BoardRepositoryError: LocalizedError, Equatable {
         case .blankProject: "给项目取个名字再保存。"
         case .missingIdea: "这个念头已经找不到了。"
         case .missingProject: "这个项目已经找不到了。"
+        case .projectInTrash: "这个项目已移入回收站。"
+        case .projectNotInTrash: "这个项目已不在回收站，请重新查看。"
         case .invalidIdeaState: "这条念头的状态已变化，请重新打开后再试。"
-        case let .projectContainsDeletedIdeas(count):
-            "这个项目还有\(count)个已删除念头，请先恢复或彻底删除后再删除项目。"
+        case .projectChangedBeforeDeletion:
+            "项目内的念头已变化，请重新确认删除。"
         case .saveFailed: "没能保存，请再试一次。"
         }
     }
@@ -29,17 +33,83 @@ enum ProjectCopyScope: Equatable {
     case all, active, ideas
 }
 
+/// 根据项目快照决定确认文案，并在提交时校验确认范围。
+struct ProjectDeletion {
+    let project: ProjectRecord
+    let ideaCount: Int
+    var containsIdeas: Bool { ideaCount > 0 }
+
+    var message: String {
+        containsIdeas
+            ? "删除后，项目和里面的念头会移入回收站，可在回收站恢复。"
+            : "确定将「\(project.name)」移入回收站？"
+    }
+}
+
 @MainActor
 @Observable
 final class BoardRepository {
     @ObservationIgnored private let context: ModelContext
     @ObservationIgnored private let saveContext: (ModelContext) throws -> Void
+    @ObservationIgnored private var latestReorder: [UUID: UUID] = [:]
     private var snapshot: Snapshot
 
+    struct IdeaOrderUndo {
+        fileprivate struct Slot: Equatable {
+            let id: UUID
+            let index: Int?
+            let deleted: Bool
+
+            init(_ idea: IdeaRecord) {
+                id = idea.id
+                index = idea.sortIndex
+                deleted = idea.deletedAt != nil
+            }
+        }
+
+        fileprivate let projectID: UUID
+        fileprivate let token: UUID
+        fileprivate let before: [Slot]
+        fileprivate let after: [Slot]
+    }
+
+    struct IdeaClassificationUndo {
+        fileprivate let before: IdeaRecord
+        fileprivate let after: IdeaRecord
+        fileprivate let previousProjectActivity: Date
+    }
+
     var ideas: [IdeaRecord] { snapshot.ideas }
-    var projects: [ProjectRecord] { snapshot.projects }
-    var unassigned: [IdeaRecord] {
-        ideas.filter { $0.projectID == nil && $0.deletedAt == nil }
+    var projects: [ProjectRecord] { snapshot.projects.filter { $0.deletedAt == nil } }
+    var deletedProjects: [ProjectRecord] {
+        snapshot.projects.filter { $0.deletedAt != nil }.sorted {
+            Self.newestFirst($0.deletedAt ?? .distantPast, $0.id, $1.deletedAt ?? .distantPast, $1.id)
+        }
+    }
+    static let unclassifiedID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 0, 0, 1))
+
+    /// 回收站项目仍持有自己的念头和旧版草稿归属。
+    func containsProject(_ id: UUID) -> Bool { snapshot.projects.contains { $0.id == id } }
+
+    /// 将旧版自动创建的默认项目还原为无归属。用户改过名称或颜色的项目继续保留。
+    func restoreUnassignedIdeas() throws {
+        let projectIDs = Set(snapshot.projects.map(\.id))
+        let previousDefault = try findProject(Self.unclassifiedID)
+        let automatic = previousDefault.flatMap { project in
+            project.deletedAt == nil && project.name == "未分类" && project.colorToken == "taupe" ? project : nil
+        }
+        let records = try ideas.filter { item in
+            guard let id = item.projectID else { return false }
+            return id == automatic?.id || !projectIDs.contains(id)
+        }.map { try requireIdea($0.id) }
+        guard !records.isEmpty || automatic != nil else { return }
+        try commit {
+            for record in records {
+                record.projectID = nil
+                record.sortIndex = nil
+            }
+            if let automatic { context.delete(automatic) }
+        }
     }
 
     /// 把库文件放在应用自己的目录。打开失败时保留这些文件供后续恢复。
@@ -86,9 +156,68 @@ final class BoardRepository {
         snapshot = try Self.readSnapshot(from: context)
     }
 
-    /// 有效念头始终按原始创建时间倒序排列。
-    func activeIdeas(in projectID: UUID) -> [IdeaRecord] {
-        ideas.filter { $0.projectID == projectID && $0.deletedAt == nil }
+    /// 首页按创建时间。项目内尚未编号的旧记录依创建顺序排在显式顺序之前。
+    func activeIdeas(in projectID: UUID?) -> [IdeaRecord] {
+        let active = ideas.filter { $0.projectID == projectID && $0.deletedAt == nil }
+        return projectID == nil ? active.sorted(by: Self.creationOrder) : active.sorted(by: Self.projectOrder)
+    }
+
+    private static func creationOrder(_ a: IdeaRecord, _ b: IdeaRecord) -> Bool {
+        a.createdAt == b.createdAt ? a.id.uuidString < b.id.uuidString : a.createdAt < b.createdAt
+    }
+
+    private static func projectOrder(_ a: IdeaRecord, _ b: IdeaRecord) -> Bool {
+        let left = a.sortIndex ?? -1
+        let right = b.sortIndex ?? -1
+        return left == right ? creationOrder(a, b) : left < right
+    }
+
+    /// 旧版有效念头也有位置。没有序号的旧版已删除念头尚没有可恢复的槽位。
+    private func projectSlots(_ projectID: UUID) -> [IdeaRecord] {
+        ideas.filter { $0.projectID == projectID && ($0.deletedAt == nil || $0.sortIndex != nil) }
+            .sorted(by: Self.projectOrder)
+    }
+
+    private func nextSortIndex(in projectID: UUID) -> Int {
+        (ideas.lazy.filter { $0.projectID == projectID }.compactMap(\.sortIndex).max() ?? -1) + 1
+    }
+
+    /// 只重排有效念头在现有槽位里的次序，已删除念头保留其恢复位置。
+    @discardableResult
+    func reorderIdeas(_ ids: [UUID], in projectID: UUID) throws -> IdeaOrderUndo? {
+        _ = try requireProject(projectID)
+        let slots = projectSlots(projectID)
+        let active = slots.filter { $0.deletedAt == nil }.map(\.id)
+        guard ids.count == active.count, Set(ids) == Set(active) else {
+            throw BoardRepositoryError.invalidIdeaState
+        }
+        guard ids != active else { return nil }
+        var ordered = ids.makeIterator()
+        let items = try slots.map { slot in try requireIdea(orderedID(for: slot, from: &ordered)) }
+        try commit {
+            for (index, item) in items.enumerated() { item.sortIndex = index }
+        }
+        let token = UUID()
+        latestReorder[projectID] = token
+        return IdeaOrderUndo(projectID: projectID, token: token, before: slots.map(IdeaOrderUndo.Slot.init),
+                            after: projectSlots(projectID).map(IdeaOrderUndo.Slot.init))
+    }
+
+    /// 只撤销该项目最后一次排序，恢复原有槽位（包括旧记录尚未设置的序号）。
+    func undoIdeaOrder(_ undo: IdeaOrderUndo) throws -> Bool {
+        guard latestReorder[undo.projectID] == undo.token,
+              projects.contains(where: { $0.id == undo.projectID }),
+              projectSlots(undo.projectID).map(IdeaOrderUndo.Slot.init) == undo.after else { return false }
+        let original = try undo.before.map { (idea: try requireIdea($0.id), index: $0.index) }
+        try commit {
+            for slot in original { slot.idea.sortIndex = slot.index }
+        }
+        latestReorder[undo.projectID] = nil
+        return true
+    }
+
+    private func orderedID(for slot: IdeaRecord, from order: inout IndexingIterator<[UUID]>) -> UUID {
+        slot.deletedAt == nil ? (order.next() ?? slot.id) : slot.id
     }
 
     /// 保留复制项目及有效念头的原有纯文本格式。
@@ -118,126 +247,141 @@ final class BoardRepository {
     /// 使用草稿标识去重，重复的提交只返回现有记录。
     @discardableResult
     func createIdea(
-        text: String, source: IdeaSource, projectID: UUID? = nil, id: UUID = UUID()
+        text: String, source: IdeaSource, projectID: UUID?, id: UUID = UUID()
     ) throws -> IdeaRecord {
         if let existing = ideas.first(where: { $0.id == id }) {
             return existing
         }
         try validate(text: text)
-        try validateProject(projectID)
+        let project = try projectID.map(requireProject)
         let now = Date()
         let record = IdeaRecord(
             id: id, text: text, originalText: source == .speech ? text : nil, source: source,
-            projectID: projectID, deletedAt: nil, createdAt: now, updatedAt: now
+            projectID: projectID, deletedAt: nil, createdAt: now, updatedAt: now,
+            sortIndex: projectID.map(nextSortIndex)
         )
-        try commit { context.insert(StoredIdea(record)) }
+        try commit {
+            context.insert(StoredIdea(record))
+            project?.updatedAt = now
+        }
         return record
     }
 
     /// 一次保存编辑后的正文和归属，空白输入不会删除念头。
     func updateIdea(_ id: UUID, text: String, projectID: UUID?) throws {
         try validate(text: text)
-        try validateProject(projectID)
         let idea = try requireIdea(id)
         guard idea.deletedAt == nil else { throw BoardRepositoryError.invalidIdeaState }
         guard text != idea.text || projectID != idea.projectID else { return }
+        let project = try projectID.map(requireProject)
+        let previous = try idea.projectID.flatMap { try findProject($0) }
+        guard previous?.deletedAt == nil else { throw BoardRepositoryError.projectInTrash }
+        let sortIndex = idea.projectID == projectID ? idea.sortIndex : projectID.map(nextSortIndex)
         try commit {
+            let now = Date()
             idea.text = text
             idea.projectID = projectID
-            idea.updatedAt = Date()
+            idea.sortIndex = sortIndex
+            idea.updatedAt = now
+            previous?.updatedAt = now
+            project?.updatedAt = now
         }
     }
 
-    /// 仅把仍在画布上的有效念头移入目标。重复松手不再提交。
-    @discardableResult
-    func assignIdea(_ id: UUID, to projectID: UUID) throws -> Bool {
+    /// 从项目移回首页，沿用正文编辑的归属事务并记录项目活动。
+    func moveToUnclassified(_ id: UUID) throws {
         let idea = try requireIdea(id)
-        guard idea.deletedAt == nil, idea.projectID == nil else { return false }
-        try validateProject(projectID)
+        try updateIdea(id, text: idea.text, projectID: nil)
+    }
+
+    /// 拖放和项目选择器只接收仍在首页、且仍有效的念头。
+    @discardableResult
+    func classifyUnassignedIdea(_ id: UUID, into projectID: UUID) throws -> IdeaClassificationUndo {
+        let idea = try requireIdea(id)
+        guard idea.projectID == nil, idea.deletedAt == nil else { throw BoardRepositoryError.invalidIdeaState }
+        let previousActivity = try requireProject(projectID).updatedAt
+        let before = idea.record
+        try updateIdea(id, text: idea.text, projectID: projectID)
+        return IdeaClassificationUndo(before: before, after: idea.record, previousProjectActivity: previousActivity)
+    }
+
+    /// 恢复归属和序号，若项目已有后续活动则保留其最近更新时间。
+    func undoIdeaClassification(_ undo: IdeaClassificationUndo) throws -> Bool {
+        guard let projectID = undo.after.projectID,
+              projects.contains(where: { $0.id == projectID }),
+              ideas.first(where: { $0.id == undo.after.id }) == undo.after else { return false }
+        let idea = try requireIdea(undo.after.id)
+        let project = try requireProject(projectID)
         try commit {
-            idea.projectID = projectID
-            idea.updatedAt = Date()
+            idea.projectID = undo.before.projectID
+            idea.sortIndex = undo.before.sortIndex
+            idea.updatedAt = undo.before.updatedAt
+            if project.updatedAt == undo.after.updatedAt { project.updatedAt = undo.previousProjectActivity }
         }
         return true
     }
 
-    /// 解除当前归属，原记录直接回到首页画布。
-    func moveToCanvas(_ id: UUID) throws {
-        let idea = try requireIdea(id)
-        guard idea.deletedAt == nil else { throw BoardRepositoryError.invalidIdeaState }
-        guard idea.projectID != nil else { return }
-        try commit {
-            idea.projectID = nil
-            idea.updatedAt = Date()
-        }
-    }
-
-    /// 项目内删除只写删除时间，保留全文和项目引用。
+    /// 软删除只写删除时间，保留全文和归属。
     func softDeleteIdea(_ id: UUID) throws {
         let idea = try requireIdea(id)
-        guard let projectID = idea.projectID else { throw BoardRepositoryError.invalidIdeaState }
         guard idea.deletedAt == nil else { return }
-        try softDeleteIdeas([id], in: projectID)
+        try softDeleteIdeas([id], in: idea.projectID)
     }
 
-    /// 先核对所有归属，再一次提交可恢复的删除操作。重复调用不覆盖原删除时间。
-    func softDeleteIdeas(_ ids: Set<UUID>, in projectID: UUID) throws {
+    /// 只提交全部仍属本项目的有效念头，发现过期标识时保留整批。
+    func softDeleteIdeas(_ ids: Set<UUID>, in projectID: UUID?) throws {
         guard !ids.isEmpty else { return }
-        try validateProject(projectID)
+        let project = try projectID.map(requireProject)
         let items = try ids.map { id in
             let idea = try requireIdea(id)
-            guard idea.projectID == projectID else { throw BoardRepositoryError.invalidIdeaState }
+            guard idea.projectID == projectID, idea.deletedAt == nil else {
+                throw BoardRepositoryError.invalidIdeaState
+            }
             return idea
-        }.filter { $0.deletedAt == nil }
-        guard !items.isEmpty else { return }
+        }
+        let slots: [StoredIdea]
+        if let projectID, items.contains(where: { $0.sortIndex == nil }) {
+            slots = try projectSlots(projectID).map { try requireIdea($0.id) }
+        } else {
+            slots = []
+        }
         try commit {
             let now = Date()
+            for (index, item) in slots.enumerated() { item.sortIndex = index }
             for idea in items {
                 idea.deletedAt = now
                 idea.updatedAt = now
             }
+            project?.updatedAt = now
         }
     }
 
-    /// 恢复仍属于有效项目的念头，列表按原创建时间重新编号。
+    /// 项目内有原位置的念头归位，旧版未记录位置的念头追加在末尾。
     func restoreIdea(_ id: UUID) throws {
         let idea = try requireIdea(id)
-        guard let projectID = idea.projectID else { throw BoardRepositoryError.invalidIdeaState }
         guard idea.deletedAt != nil else { return }
-        try validateProject(projectID)
+        let project = try idea.projectID.map(requireProject)
+        let sortIndex = idea.sortIndex ?? idea.projectID.map(nextSortIndex)
         try commit {
+            let now = Date()
             idea.deletedAt = nil
-            idea.updatedAt = Date()
+            idea.sortIndex = sortIndex
+            idea.updatedAt = now
+            project?.updatedAt = now
         }
     }
 
     /// 仅彻底删除已软删除的念头，入口由界面先完成二次确认。
     func permanentlyDeleteIdea(_ id: UUID) throws {
         guard let idea = try findIdea(id) else { return }
-        guard idea.deletedAt != nil, idea.projectID != nil else {
+        guard idea.deletedAt != nil, let projectID = idea.projectID else {
             throw BoardRepositoryError.invalidIdeaState
         }
-        try commit { context.delete(idea) }
-    }
-
-    /// 未归类删除返回快照供界面短时撤销，库里不保留无入口的软删除项。
-    func deleteUnassignedIdea(_ id: UUID) throws -> IdeaRecord {
-        let idea = try requireIdea(id)
-        guard idea.projectID == nil, idea.deletedAt == nil else {
-            throw BoardRepositoryError.invalidIdeaState
+        let project = try requireProject(projectID)
+        try commit {
+            context.delete(idea)
+            project.updatedAt = Date()
         }
-        let record = idea.record
-        try commit { context.delete(idea) }
-        return record
-    }
-
-    /// 撤销时重建同一身份的画布记录，重复撤销不会覆盖新数据。
-    func undoUnassignedDeletion(_ record: IdeaRecord) throws {
-        guard record.projectID == nil, record.deletedAt == nil else {
-            throw BoardRepositoryError.invalidIdeaState
-        }
-        guard try findIdea(record.id) == nil else { return }
-        try commit { context.insert(StoredIdea(record)) }
     }
 
     /// 新建项目允许同名，聚合计数以念头的实际归属为准。
@@ -261,31 +405,68 @@ final class BoardRepository {
         }
     }
 
-    /// 有软删除项时保留项目。否则在一个提交内先解除归属再删除项目。
-    func deleteProjectKeepingIdeas(_ id: UUID) throws {
+    /// 手动置顶保留独立时间，取消时恢复原有活动顺序。
+    func setProjectPinned(_ id: UUID, pinned: Bool) throws {
+        let project = try requireProject(id)
+        guard (project.pinnedAt != nil) != pinned else { return }
+        try commit { project.pinnedAt = pinned ? Date() : nil }
+    }
+
+    /// 有效和已删除的念头都计入删除确认。
+    func deletionRequest(for id: UUID) -> ProjectDeletion? {
+        guard let project = projects.first(where: { $0.id == id }) else { return nil }
+        return ProjectDeletion(project: project, ideaCount: ideas.lazy.filter { $0.projectID == id }.count)
+    }
+
+    /// 确认后只修改项目，念头的归属、顺序和删除状态保持原样。
+    func deleteProject(_ request: ProjectDeletion) throws {
+        let id = request.project.id
         let project = try requireProject(id)
         let association: UUID? = id
-        let associated = try context.fetch(FetchDescriptor<StoredIdea>(
+        let count = try context.fetchCount(FetchDescriptor<StoredIdea>(
             predicate: #Predicate { $0.projectID == association }
         ))
-        let deletedCount = associated.count { $0.deletedAt != nil }
-        guard deletedCount == 0 else {
-            throw BoardRepositoryError.projectContainsDeletedIdeas(deletedCount)
+        guard request.ideaCount == count else {
+            throw BoardRepositoryError.projectChangedBeforeDeletion
         }
         try commit {
-            let now = Date()
-            for idea in associated {
-                idea.projectID = nil
-                idea.updatedAt = now
-            }
-            context.delete(project)
+            project.deletedAt = Date()
+            project.pinnedAt = nil
+        }
+    }
+
+    /// 恢复项目只清除删除时间，原来所属的两种念头状态均保留。
+    func restoreProject(_ id: UUID) throws {
+        let project = try requireDeletedProject(id)
+        try commit { project.deletedAt = nil }
+    }
+
+    func permanentlyDeleteProject(_ id: UUID) throws {
+        try purgeProjects([requireDeletedProject(id)])
+    }
+
+    func emptyProjectTrash() throws {
+        let projects = try context.fetch(FetchDescriptor<StoredProject>(predicate: #Predicate { $0.deletedAt != nil }))
+        try purgeProjects(projects)
+    }
+
+    /// 单条和清空共用一次级联事务，失败时不留下部分删除。
+    private func purgeProjects(_ items: [StoredProject]) throws {
+        guard !items.isEmpty else { return }
+        let ids = Set(items.map(\.id))
+        let associated = try context.fetch(FetchDescriptor<StoredIdea>()).filter { idea in
+            idea.projectID.map(ids.contains) ?? false
+        }
+        try commit {
+            for idea in associated { context.delete(idea) }
+            for project in items { context.delete(project) }
         }
     }
 
     /// 导出最近一次成功提交的数据，包含可恢复念头和设备设置。
     func exportData(driftEnabled: Bool) throws -> Data {
         try BoardExportSnapshot(
-            exportedAt: Date(), projects: projects, ideas: ideas, driftEnabled: driftEnabled
+            exportedAt: Date(), projects: snapshot.projects, ideas: ideas, driftEnabled: driftEnabled
         ).encode()
     }
 
@@ -299,8 +480,19 @@ final class BoardRepository {
         let ideas = try context.fetch(FetchDescriptor<StoredIdea>()).map(\.record).sorted {
             newestFirst($0.createdAt, $0.id, $1.createdAt, $1.id)
         }
+        // 旧版项目不记录念头活动，排序同时纳入仍保存在项目里的旧念头时间。
+        var latestIdeaActivity: [UUID: Date] = [:]
+        for idea in ideas {
+            guard let projectID = idea.projectID else { continue }
+            latestIdeaActivity[projectID] = max(latestIdeaActivity[projectID] ?? .distantPast, idea.updatedAt)
+        }
         let projects = try context.fetch(FetchDescriptor<StoredProject>()).map(\.record).sorted {
-            newestFirst($0.createdAt, $0.id, $1.createdAt, $1.id)
+            if $0.pinnedAt != nil || $1.pinnedAt != nil {
+                return newestFirst($0.pinnedAt ?? .distantPast, $0.id, $1.pinnedAt ?? .distantPast, $1.id)
+            }
+            let time = max($0.updatedAt, latestIdeaActivity[$0.id] ?? .distantPast)
+            let otherTime = max($1.updatedAt, latestIdeaActivity[$1.id] ?? .distantPast)
+            return newestFirst(time, $0.id, otherTime, $1.id)
         }
         return Snapshot(ideas: ideas, projects: projects)
     }
@@ -336,19 +528,24 @@ final class BoardRepository {
         return idea
     }
 
-    /// 按标识获取项目，行为不依赖项目名称是否重复。
-    private func requireProject(_ id: UUID) throws -> StoredProject {
+    /// 查找默认项目或尚未迁移的旧归属时，允许结果为空。
+    private func findProject(_ id: UUID) throws -> StoredProject? {
         var descriptor = FetchDescriptor<StoredProject>(predicate: #Predicate { $0.id == id })
         descriptor.fetchLimit = 1
-        guard let project = try context.fetch(descriptor).first else {
-            throw BoardRepositoryError.missingProject
-        }
+        return try context.fetch(descriptor).first
+    }
+
+    /// 按标识获取项目，行为不依赖项目名称是否重复。
+    private func requireProject(_ id: UUID) throws -> StoredProject {
+        guard let project = try findProject(id) else { throw BoardRepositoryError.missingProject }
+        guard project.deletedAt == nil else { throw BoardRepositoryError.projectInTrash }
         return project
     }
 
-    /// 校验目标项目存在，避免保存后产生无法访问的归属。
-    private func validateProject(_ id: UUID?) throws {
-        if let id { _ = try requireProject(id) }
+    private func requireDeletedProject(_ id: UUID) throws -> StoredProject {
+        guard let project = try findProject(id) else { throw BoardRepositoryError.missingProject }
+        guard project.deletedAt != nil else { throw BoardRepositoryError.projectNotInTrash }
+        return project
     }
 
     /// 去空白只用于校验，保存原始正文及换行。

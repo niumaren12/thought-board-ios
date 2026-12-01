@@ -4,34 +4,171 @@ import XCTest
 @testable import ThoughtBoard
 
 final class BoardRepositoryTests: XCTestCase {
-    /// 归类重试不重复计数，编辑保留中文原文和空白，移回画布后可再归类。
+    /// 新增、编辑、恢复和重开均保持创建顺序，时间并列使用稳定标识。
     @MainActor
-    func testAssignmentIsIdempotentAndPreservesOriginalSpeech() throws {
+    func testProjectCreationOrderSurvivesEditsRestoreAndReopen() throws {
+        let container = try BoardRepository.makeContainer(inMemory: true)
+        let store = try BoardRepository(container: container)
+        let project = try store.createProject(name: "顺序", colorToken: "sand")
+        let first = try store.createIdea(text: "A", source: .typed, projectID: project.id)
+        let second = try store.createIdea(text: "B", source: .typed, projectID: project.id)
+        let third = try store.createIdea(text: "C", source: .typed, projectID: project.id)
+        let fourth = try store.createIdea(text: "D", source: .typed, projectID: project.id)
+        let expected = [first.id, second.id, third.id, fourth.id]
+        XCTAssertEqual(store.activeIdeas(in: project.id).map(\.id), expected)
+        try store.updateIdea(first.id, text: "A edited", projectID: project.id)
+        try store.softDeleteIdea(second.id)
+        XCTAssertEqual(store.activeIdeas(in: project.id).map(\.id), [first.id, third.id, fourth.id])
+        try store.restoreIdea(second.id)
+        XCTAssertEqual(store.activeIdeas(in: project.id).map(\.id), expected)
+        XCTAssertEqual(try BoardRepository(container: container).activeIdeas(in: project.id).map(\.id), expected)
+        XCTAssertEqual(store.activeIdeas(in: project.id).map(\.createdAt), [first, second, third, fourth].map(\.createdAt))
+
+        let context = ModelContext(container)
+        for record in try context.fetch(FetchDescriptor<StoredIdea>()) {
+            record.createdAt = first.createdAt
+            record.sortIndex = nil
+        }
+        try context.save()
+        let reopened = try BoardRepository(container: container)
+        XCTAssertEqual(reopened.activeIdeas(in: project.id).map(\.id), expected.sorted { $0.uuidString < $1.uuidString })
+    }
+
+    /// 重排只变显示序号，保留删除槽位。拒绝错误集合与保存失败后均可重试。
+    @MainActor
+    func testProjectReorderPersistenceRestoreAndRollback() throws {
+        let container = try BoardRepository.makeContainer(inMemory: true)
+        var fail = false
+        let store = try BoardRepository(container: container) { context in
+            if fail { throw CocoaError(.fileWriteUnknown) }
+            try context.save()
+        }
+        let project = try store.createProject(name: "顺序", colorToken: "sage")
+        let other = try store.createProject(name: "其他", colorToken: "clay")
+        let a = try store.createIdea(text: "A", source: .typed, projectID: project.id)
+        let b = try store.createIdea(text: "B", source: .typed, projectID: project.id)
+        let c = try store.createIdea(text: "C", source: .typed, projectID: project.id)
+        let x = try store.createIdea(text: "X", source: .typed, projectID: other.id)
+        try store.softDeleteIdea(b.id)
+        XCTAssertThrowsError(try store.reorderIdeas([c.id, x.id], in: project.id))
+        fail = true
+        XCTAssertThrowsError(try store.reorderIdeas([c.id, a.id], in: project.id))
+        XCTAssertEqual(store.activeIdeas(in: project.id).map(\.id), [a.id, c.id])
+        fail = false
+        try store.reorderIdeas([c.id, a.id], in: project.id)
+        let reopened = try BoardRepository(container: container)
+        XCTAssertEqual(reopened.activeIdeas(in: project.id).map(\.id), [c.id, a.id])
+        XCTAssertEqual(reopened.activeIdeas(in: project.id).map(\.createdAt), [c.createdAt, a.createdAt])
+        XCTAssertEqual(reopened.activeIdeas(in: project.id).map(\.updatedAt), [c.updatedAt, a.updatedAt])
+        let d = try reopened.createIdea(text: "D", source: .typed, projectID: project.id)
+        try reopened.restoreIdea(b.id)
+        XCTAssertEqual(reopened.activeIdeas(in: project.id).map(\.id), [c.id, b.id, a.id, d.id])
+        try reopened.updateIdea(x.id, text: x.text, projectID: project.id)
+        XCTAssertEqual(reopened.activeIdeas(in: project.id).last?.id, x.id)
+        let legacy = IdeaRecord(id: UUID(), text: "旧版已删除", originalText: nil, source: .typed,
+                                projectID: project.id, deletedAt: Date(), createdAt: .distantPast, updatedAt: Date())
+        let context = ModelContext(container)
+        context.insert(StoredIdea(legacy))
+        try context.save()
+        let migrated = try BoardRepository(container: container)
+        try migrated.restoreIdea(legacy.id)
+        XCTAssertEqual(migrated.activeIdeas(in: project.id).last?.id, legacy.id)
+        XCTAssertEqual(migrated.activeIdeas(in: project.id).last?.createdAt, legacy.createdAt)
+    }
+
+    @MainActor
+    func testClassificationUndoRestoresActivityAndProtectsLaterEdits() throws {
+        let container = try BoardRepository.makeContainer(inMemory: true)
+        var fail = false
+        let store = try BoardRepository(container: container) { context in
+            if fail { throw CocoaError(.fileWriteUnknown) }
+            try context.save()
+        }
+        let project = try store.createProject(name: "书房", colorToken: "sand")
+        let other = try store.createProject(name: "后来", colorToken: "sage")
+        let note = try store.createIdea(text: "原文", source: .speech, projectID: nil)
+        let originalProjects = store.projects
+        let undo = try store.classifyUnassignedIdea(note.id, into: project.id)
+        XCTAssertEqual(store.projects.first?.id, project.id)
+        fail = true
+        XCTAssertThrowsError(try store.undoIdeaClassification(undo))
+        XCTAssertEqual(store.activeIdeas(in: project.id).map(\.id), [note.id])
+        fail = false
+        XCTAssertTrue(try store.undoIdeaClassification(undo))
+        XCTAssertEqual(store.projects, originalProjects)
+        XCTAssertEqual(try BoardRepository(container: container).activeIdeas(in: nil), [note])
+
+        let olderUndo = try store.classifyUnassignedIdea(note.id, into: project.id)
+        try store.updateIdea(note.id, text: "后来改过", projectID: project.id)
+        XCTAssertFalse(try store.undoIdeaClassification(olderUndo))
+        XCTAssertEqual(store.activeIdeas(in: project.id).first?.text, "后来改过")
+        let next = try store.createIdea(text: "另一条", source: .typed, projectID: nil)
+        let latestUndo = try store.classifyUnassignedIdea(next.id, into: project.id)
+        try store.updateProject(project.id, name: "新书房", colorToken: "sage")
+        let editedProject = store.projects.first { $0.id == project.id }
+        XCTAssertTrue(try store.undoIdeaClassification(latestUndo))
+        XCTAssertEqual(store.projects.first { $0.id == project.id }, editedProject)
+        XCTAssertTrue(store.projects.contains { $0.id == other.id })
+    }
+
+    @MainActor
+    func testOrderUndoRestoresStoredSlotsAndRejectsSupersededOrder() throws {
+        let container = try BoardRepository.makeContainer(inMemory: true)
+        var fail = false
+        let store = try BoardRepository(container: container) { context in
+            if fail { throw CocoaError(.fileWriteUnknown) }
+            try context.save()
+        }
+        let project = try store.createProject(name: "排序", colorToken: "sand")
+        let a = try store.createIdea(text: "A", source: .typed, projectID: project.id)
+        let b = try store.createIdea(text: "B", source: .typed, projectID: project.id)
+        let c = try store.createIdea(text: "C", source: .typed, projectID: project.id)
+        try store.softDeleteIdea(b.id)
+        let before = store.ideas
+        let undo = try XCTUnwrap(store.reorderIdeas([c.id, a.id], in: project.id))
+        fail = true
+        XCTAssertThrowsError(try store.undoIdeaOrder(undo))
+        XCTAssertEqual(store.activeIdeas(in: project.id).map(\.id), [c.id, a.id])
+        fail = false
+        XCTAssertTrue(try store.undoIdeaOrder(undo))
+        XCTAssertEqual(try BoardRepository(container: container).ideas, before)
+        XCTAssertFalse(try store.undoIdeaOrder(undo))
+
+        let olderUndo = try XCTUnwrap(store.reorderIdeas([c.id, a.id], in: project.id))
+        try store.reorderIdeas([a.id, c.id], in: project.id)
+        let latestUndo = try XCTUnwrap(store.reorderIdeas([c.id, a.id], in: project.id))
+        XCTAssertFalse(try store.undoIdeaOrder(olderUndo))
+        XCTAssertTrue(try store.undoIdeaOrder(latestUndo))
+        let pending = try XCTUnwrap(store.reorderIdeas([c.id, a.id], in: project.id))
+        try store.restoreIdea(b.id)
+        XCTAssertFalse(try store.undoIdeaOrder(pending))
+        XCTAssertEqual(store.activeIdeas(in: project.id).map(\.id), [c.id, b.id, a.id])
+    }
+
+    /// 移到未分类可重试，编辑保留中文原文、原始语音内容和同名项目身份。
+    @MainActor
+    func testMoveToUnclassifiedIsIdempotentAndPreservesOriginalSpeech() throws {
         let store = try memoryStore()
         let project = try store.createProject(name: "  书房  ", colorToken: "terracotta")
         let other = try store.createProject(name: "书房", colorToken: "sand")
         let draftID = UUID()
         let raw = "  量一下书桌尺寸。\n再量墙面。  "
-        let idea = try store.createIdea(text: raw, source: .speech, id: draftID)
+        let idea = try store.createIdea(text: raw, source: .speech, projectID: project.id, id: draftID)
         XCTAssertEqual(project.name, "书房")
         XCTAssertNotEqual(project.id, other.id)
-        XCTAssertEqual(try store.createIdea(text: raw, source: .speech, id: draftID).id, idea.id)
-        XCTAssertEqual(store.unassigned.count, 1)
-
-        XCTAssertTrue(try store.assignIdea(idea.id, to: project.id))
-        XCTAssertFalse(try store.assignIdea(idea.id, to: project.id))
-        XCTAssertFalse(try store.assignIdea(idea.id, to: other.id))
-        XCTAssertEqual(store.activeIdeas(in: project.id).map(\.id), [idea.id])
-        XCTAssertTrue(store.unassigned.isEmpty)
+        XCTAssertEqual(try store.createIdea(text: raw, source: .speech, projectID: other.id, id: draftID), idea)
 
         let edited = "修正尺寸\n📏"
         try store.updateIdea(idea.id, text: edited, projectID: other.id)
         XCTAssertTrue(store.activeIdeas(in: project.id).isEmpty)
-        XCTAssertEqual(store.activeIdeas(in: other.id).first?.text, edited)
         XCTAssertEqual(store.activeIdeas(in: other.id).first?.originalText, raw)
-        try store.moveToCanvas(idea.id)
-        XCTAssertEqual(store.unassigned.first?.text, edited)
-        XCTAssertEqual(store.unassigned.first?.id, idea.id)
+        try store.moveToUnclassified(idea.id)
+        let moved = try XCTUnwrap(store.activeIdeas(in: nil).first)
+        try store.moveToUnclassified(idea.id)
+        XCTAssertEqual(store.activeIdeas(in: nil), [moved])
+        XCTAssertEqual(moved.text, edited)
+        XCTAssertEqual(moved.originalText, raw)
+        XCTAssertEqual(moved.id, idea.id)
     }
 
     /// 项目软删除、恢复和彻底删除分别调整真实计数并保留实体身份。
@@ -50,10 +187,7 @@ final class BoardRepositoryTests: XCTestCase {
 
         try store.softDeleteIdea(idea.id)
         XCTAssertEqual(store.deletedIdeas(in: project.id).first, deleted)
-        XCTAssertThrowsError(try store.moveToCanvas(idea.id))
-        XCTAssertThrowsError(try store.deleteProjectKeepingIdeas(project.id)) { error in
-            XCTAssertEqual(error as? BoardRepositoryError, .projectContainsDeletedIdeas(1))
-        }
+        XCTAssertThrowsError(try store.moveToUnclassified(idea.id))
 
         try store.restoreIdea(idea.id)
         let restored = try XCTUnwrap(store.activeIdeas(in: project.id).first { $0.id == idea.id })
@@ -64,9 +198,15 @@ final class BoardRepositoryTests: XCTestCase {
         XCTAssertTrue(store.deletedIdeas(in: project.id).isEmpty)
         XCTAssertEqual(store.activeIdeas(in: project.id).count, 1)
 
-        try store.deleteProjectKeepingIdeas(project.id)
+        let request = try XCTUnwrap(store.deletionRequest(for: project.id))
+        XCTAssertTrue(request.containsIdeas)
+        try store.deleteProject(request)
         XCTAssertTrue(store.projects.isEmpty)
-        XCTAssertEqual(store.unassigned.map(\.id), [second.id])
+        XCTAssertEqual(store.deletedProjects.map(\.id), [project.id])
+        XCTAssertEqual(store.ideas, [second])
+        try store.permanentlyDeleteProject(project.id)
+        XCTAssertTrue(store.deletedProjects.isEmpty)
+        XCTAssertTrue(store.ideas.isEmpty)
     }
 
     /// 多选删除整批保存，并且不会修改已经删除或归属于其他项目的记录。
@@ -97,9 +237,12 @@ final class BoardRepositoryTests: XCTestCase {
         XCTAssertEqual(Set(deleted.map(\.id)), [first.id, second.id])
         XCTAssertEqual(Set(deleted.compactMap(\.deletedAt)).count, 1)
         XCTAssertEqual(store.activeIdeas(in: other.id), [elsewhere])
-        try store.softDeleteIdeas([first.id, second.id], in: project.id)
+        XCTAssertThrowsError(try store.softDeleteIdeas([first.id, second.id], in: project.id))
         XCTAssertEqual(store.deletedIdeas(in: project.id), deleted)
         try store.restoreIdea(first.id)
+        XCTAssertThrowsError(try store.softDeleteIdeas([first.id, second.id], in: project.id))
+        XCTAssertEqual(store.activeIdeas(in: project.id).map(\.id), [first.id])
+        XCTAssertEqual(store.deletedIdeas(in: project.id).map(\.id), [second.id])
         XCTAssertEqual(store.activeIdeas(in: project.id).first?.originalText, first.originalText)
         XCTAssertEqual(store.activeIdeas(in: project.id).first?.id, first.id)
     }
@@ -114,7 +257,6 @@ final class BoardRepositoryTests: XCTestCase {
         try store.createIdea(text: "书架\n先量墙面", source: .typed, projectID: project.id)
         let removed = try store.createIdea(text: "已经删除\n保留换行", source: .typed, projectID: project.id)
         try store.createIdea(text: "灯具 👋", source: .typed, projectID: project.id)
-        try store.createIdea(text: "未归类", source: .typed)
         let other = try store.createProject(name: "书房", colorToken: "clay")
         try store.createIdea(text: "同名项目的念头", source: .typed, projectID: other.id)
         try store.softDeleteIdea(removed.id)
@@ -133,55 +275,298 @@ final class BoardRepositoryTests: XCTestCase {
         XCTAssertEqual(ideasOnly.count, 2)
     }
 
-    /// 首页撤销保留原正文、时间和标识，同一撤销最多恢复一份。
+    /// 真实旧库包含无归属、失败重试和已软删除记录时，迁移只写归属。
     @MainActor
-    func testCanvasDeletionUndoAndEmptyInput() throws {
-        let store = try memoryStore()
-        XCTAssertThrowsError(try store.createIdea(text: " \n ", source: .typed))
-        XCTAssertThrowsError(try store.createProject(name: " \n ", colorToken: "sand"))
-        let idea = try store.createIdea(text: "  记一下  ", source: .typed)
+    func testLegacyMigrationPreservesRecordsAndRetriesAtomically() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("Legacy.store")
+        let time = Date(timeIntervalSince1970: 800)
+        let orphan = IdeaRecord(id: UUID(), text: "  保留原文\n📏  ", originalText: "语音原文", source: .speech,
+                                projectID: BoardRepository.unclassifiedID, deletedAt: nil, createdAt: time, updatedAt: time)
+        let deleted = IdeaRecord(id: UUID(), text: "保留删除状态", originalText: nil, source: .typed,
+                                 projectID: BoardRepository.unclassifiedID, deletedAt: time, createdAt: time, updatedAt: time)
+        let detached = IdeaRecord(id: UUID(), text: "失效旧归属", originalText: nil, source: .typed,
+                                  projectID: UUID(), deletedAt: nil, createdAt: time, updatedAt: time)
+        do {
+            let legacy = try BoardRepository.makeContainer(storeURL: url)
+            let context = ModelContext(legacy)
+            context.insert(StoredIdea(orphan))
+            context.insert(StoredIdea(deleted))
+            context.insert(StoredIdea(detached))
+            context.insert(StoredProject(name: "未分类", colorToken: "sage", now: time))
+            context.insert(StoredProject(name: "未分类", colorToken: "taupe", now: time, id: BoardRepository.unclassifiedID))
+            try context.save()
+        }
+        let container = try BoardRepository.makeContainer(storeURL: url)
+        var reject = true
+        let store = try BoardRepository(container: container) { context in
+            if reject { throw CocoaError(.fileWriteUnknown) }
+            try context.save()
+        }
+        XCTAssertThrowsError(try store.restoreUnassignedIdeas())
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: store.ideas.map { ($0.id, $0) }),
+                       [orphan.id: orphan, deleted.id: deleted, detached.id: detached])
+        XCTAssertEqual(store.projects.count, 2)
 
-        let undoRecord = try store.deleteUnassignedIdea(idea.id)
-        XCTAssertTrue(store.ideas.isEmpty)
-        try store.undoUnassignedDeletion(undoRecord)
-        try store.undoUnassignedDeletion(undoRecord)
-        XCTAssertEqual(store.unassigned, [idea])
-        XCTAssertThrowsError(try store.updateIdea(idea.id, text: "\n", projectID: nil))
-        XCTAssertEqual(store.unassigned, [idea])
+        reject = false
+        try store.restoreUnassignedIdeas()
+        let reopened = try BoardRepository(container: BoardRepository.makeContainer(storeURL: url))
+        reject = true
+        XCTAssertNoThrow(try store.restoreUnassignedIdeas())
+        XCTAssertEqual(reopened.projects.count, 1)
+        XCTAssertEqual(reopened.projects.first?.colorToken, "sage")
+        for source in [orphan, deleted, detached] {
+            let migrated = try XCTUnwrap(reopened.ideas.first { $0.id == source.id })
+            XCTAssertEqual(migrated, IdeaRecord(
+                id: source.id, text: source.text, originalText: source.originalText, source: source.source,
+                projectID: nil, deletedAt: source.deletedAt,
+                createdAt: source.createdAt, updatedAt: source.updatedAt
+            ))
+        }
     }
 
-    /// 模拟保存失败，确保念头、项目及计数均保留在先前的已提交状态。
+    /// 首页编辑、软删除和归类共享记录。已有项目及用户改过的默认项目不受旧库整理影响。
+    @MainActor
+    func testUnassignedSaveDeleteRestoreAndClassify() throws {
+        let container = try BoardRepository.makeContainer(inMemory: true)
+        let context = ModelContext(container)
+        context.insert(StoredProject(name: "未分类", colorToken: "slate", now: .now, id: BoardRepository.unclassifiedID))
+        try context.save()
+        let store = try BoardRepository(container: container)
+        let customized = BoardRepository.unclassifiedID
+        let existing = try store.createIdea(text: "留在用户选色的项目", source: .typed, projectID: customized)
+        let first = try store.createIdea(text: "早一点", source: .typed, projectID: nil)
+        let second = try store.createIdea(text: "晚一点", source: .speech, projectID: nil)
+        try store.restoreUnassignedIdeas()
+        XCTAssertEqual(store.activeIdeas(in: customized), [existing])
+        XCTAssertEqual(store.activeIdeas(in: nil).map(\.id), [first.id, second.id])
+        try store.updateIdea(second.id, text: "语音校对", projectID: nil)
+        try store.softDeleteIdea(first.id)
+        XCTAssertEqual(store.activeIdeas(in: nil).map(\.id), [second.id])
+        XCTAssertNotNil(store.ideas.first { $0.id == first.id }?.deletedAt)
+        try store.restoreIdea(first.id)
+        XCTAssertEqual(store.activeIdeas(in: nil).map(\.id), [first.id, second.id])
+        try store.updateIdea(second.id, text: "语音校对", projectID: customized)
+        let reopened = try BoardRepository(container: container)
+        XCTAssertEqual(reopened.activeIdeas(in: nil), store.activeIdeas(in: nil))
+        XCTAssertEqual(reopened.activeIdeas(in: customized).last?.originalText, second.text)
+    }
+
+    /// 新增、正文编辑、恢复和重开均按最近活动排序，时间并列使用稳定标识。
+    @MainActor
+    func testHomeProjectOrderTracksActivityAndStableTies() throws {
+        let container = try BoardRepository.makeContainer(inMemory: true)
+        let store = try BoardRepository(container: container)
+        let a = try store.createProject(name: "A", colorToken: "sand")
+        let b = try store.createProject(name: "B", colorToken: "sage")
+        XCTAssertEqual(store.projects.map(\.id), [b.id, a.id])
+        let first = try store.createIdea(text: "原文", source: .typed, projectID: a.id)
+        XCTAssertEqual(store.projects.first?.id, a.id)
+        let second = try store.createIdea(text: "另一条", source: .typed, projectID: b.id)
+        XCTAssertEqual(store.projects.first?.id, b.id)
+        try store.updateIdea(first.id, text: "编辑", projectID: a.id)
+        XCTAssertEqual(store.projects.first?.id, a.id)
+        try store.softDeleteIdea(second.id)
+        try store.updateIdea(first.id, text: "继续编辑", projectID: a.id)
+        try store.restoreIdea(second.id)
+        XCTAssertEqual(try BoardRepository(container: container).projects.map(\.id), [b.id, a.id])
+
+        let context = ModelContext(container)
+        let same = Date(timeIntervalSince1970: 50)
+        for item in try context.fetch(FetchDescriptor<StoredIdea>()) { item.updatedAt = same }
+        for item in try context.fetch(FetchDescriptor<StoredProject>()) { item.updatedAt = same }
+        try context.save()
+        let reopened = try BoardRepository(container: container)
+        XCTAssertEqual(reopened.projects.map(\.id), [a.id, b.id].sorted { $0.uuidString < $1.uuidString })
+    }
+
+    /// 手动置顶独立于真实活动，保存到磁盘后重开和取消也保持该规则。
+    @MainActor
+    func testProjectPinsSurviveReopenAndKeepActivityOrderBelowPins() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appending(path: "Board.sqlite")
+        let container = try BoardRepository.makeContainer(storeURL: url)
+        let store = try BoardRepository(container: container)
+        let a = try store.createProject(name: "A", colorToken: "sand")
+        let b = try store.createProject(name: "B", colorToken: "sage")
+        let c = try store.createProject(name: "C", colorToken: "taupe")
+        let d = try store.createProject(name: "D", colorToken: "clay")
+        try store.setProjectPinned(b.id, pinned: true)
+        try store.setProjectPinned(a.id, pinned: true)
+        try store.updateProject(c.id, name: "C 编辑", colorToken: c.colorToken)
+        try store.updateProject(d.id, name: d.name, colorToken: d.colorToken)
+        XCTAssertEqual(store.projects.map(\.id), [a.id, b.id, c.id, d.id])
+
+        let reopened = try BoardRepository(container: BoardRepository.makeContainer(storeURL: url))
+        XCTAssertEqual(reopened.projects, store.projects)
+        XCTAssertEqual(reopened.projects.first?.updatedAt, a.updatedAt)
+        try reopened.setProjectPinned(a.id, pinned: false)
+        XCTAssertEqual(reopened.projects.map(\.id), [b.id, c.id, d.id, a.id])
+        let note = try reopened.createIdea(text: "置顶以外的活动", source: .typed, projectID: a.id)
+        XCTAssertEqual(reopened.projects.map(\.id), [b.id, a.id, c.id, d.id])
+        XCTAssertEqual(reopened.activeIdeas(in: a.id).map(\.id), [note.id])
+    }
+
+    /// 软删除、恢复和彻底删除失败时，持久层和显示快照均保持原状。
     @MainActor
     func testFailedSaveRollsBackModelAndPresentation() throws {
-        enum ExpectedFailure: Error { case diskUnavailable }
         let container = try BoardRepository.makeContainer(inMemory: true)
         var failNext = false
         let store = try BoardRepository(container: container) { context in
             if failNext {
                 failNext = false
-                throw ExpectedFailure.diskUnavailable
+                throw CocoaError(.fileWriteUnknown)
             }
             try context.save()
         }
-        let project = try store.createProject(name: "保留", colorToken: "sand")
-        let idea = try store.createIdea(text: "原文", source: .typed)
+        let project = try store.createProject(name: "测试", colorToken: "sand")
+        let other = try store.createProject(name: "保留", colorToken: "sage")
+        let idea = try store.createIdea(text: "原文", source: .typed, projectID: project.id)
+        let deleted = try store.createIdea(text: "已删除的正文", source: .speech, projectID: project.id)
+        let elsewhere = try store.createIdea(text: "其他项目", source: .typed, projectID: other.id)
+        try store.softDeleteIdea(deleted.id)
 
+        let savedProjects = store.projects
+        let savedIdeas = store.ideas
         failNext = true
-        XCTAssertThrowsError(try store.updateIdea(idea.id, text: "后续编辑", projectID: project.id)) { error in
+        XCTAssertThrowsError(try store.updateIdea(idea.id, text: "后续编辑", projectID: other.id)) { error in
             XCTAssertEqual(error as? BoardRepositoryError, .saveFailed)
         }
-        XCTAssertEqual(store.unassigned, [idea])
-        XCTAssertEqual(try BoardRepository(container: container).unassigned, [idea])
+        XCTAssertEqual(store.ideas, savedIdeas)
 
-        XCTAssertTrue(try store.assignIdea(idea.id, to: project.id))
-        let saved = store.activeIdeas(in: project.id)
+        let request = try XCTUnwrap(store.deletionRequest(for: project.id))
+        XCTAssertTrue(request.containsIdeas)
         failNext = true
-        XCTAssertThrowsError(try store.deleteProjectKeepingIdeas(project.id))
-        XCTAssertEqual(store.projects, [project])
-        XCTAssertEqual(store.activeIdeas(in: project.id), saved)
-        XCTAssertEqual(try BoardRepository(container: container).activeIdeas(in: project.id), saved)
-        try store.deleteProjectKeepingIdeas(project.id)
-        XCTAssertEqual(store.unassigned.map(\.id), [idea.id])
+        XCTAssertThrowsError(try store.deleteProject(request))
+        XCTAssertEqual(store.projects, savedProjects)
+        XCTAssertEqual(store.ideas, savedIdeas)
+        XCTAssertEqual(try BoardRepository(container: container).ideas, savedIdeas)
+        try store.deleteProject(request)
+        let reopened = try BoardRepository(container: container)
+        XCTAssertEqual(reopened.projects.map(\.id), [other.id])
+        XCTAssertEqual(reopened.deletedProjects.map(\.id), [project.id])
+        XCTAssertEqual(reopened.ideas, savedIdeas)
+        let trashed = store.deletedProjects
+        failNext = true
+        XCTAssertThrowsError(try store.restoreProject(project.id))
+        XCTAssertEqual(store.deletedProjects, trashed)
+        failNext = true
+        XCTAssertThrowsError(try store.permanentlyDeleteProject(project.id))
+        XCTAssertEqual(store.deletedProjects, trashed)
+        XCTAssertEqual(store.ideas, savedIdeas)
+        try store.permanentlyDeleteProject(project.id)
+        XCTAssertEqual(try BoardRepository(container: container).ideas, [elsewhere])
+    }
+
+    /// 关联念头增加后，旧确认失效，包括从非空变为仍非空的情况。
+    @MainActor
+    func testEmptyConfirmationCannotDeleteNewlyAssociatedIdeas() throws {
+        let store = try memoryStore()
+        let project = try store.createProject(name: "空项目", colorToken: "sand")
+        let empty = try XCTUnwrap(store.deletionRequest(for: project.id))
+        XCTAssertFalse(empty.containsIdeas)
+        XCTAssertEqual(empty.message, "确定将「空项目」移入回收站？")
+        let idea = try store.createIdea(text: "保留", source: .typed, projectID: project.id)
+        try store.softDeleteIdea(idea.id)
+        XCTAssertThrowsError(try store.deleteProject(empty)) { error in
+            XCTAssertEqual(error as? BoardRepositoryError, .projectChangedBeforeDeletion)
+        }
+        XCTAssertEqual(store.deletedIdeas(in: project.id).map(\.id), [idea.id])
+        let withDeleted = try XCTUnwrap(store.deletionRequest(for: project.id))
+        XCTAssertTrue(withDeleted.containsIdeas)
+        XCTAssertEqual(withDeleted.message, "删除后，项目和里面的念头会移入回收站，可在回收站恢复。")
+        try store.createIdea(text: "新关联", source: .typed, projectID: project.id)
+        XCTAssertThrowsError(try store.deleteProject(withDeleted)) { error in
+            XCTAssertEqual(error as? BoardRepositoryError, .projectChangedBeforeDeletion)
+        }
+        try store.deleteProject(try XCTUnwrap(store.deletionRequest(for: project.id)))
+        XCTAssertEqual(store.ideas.count, 2)
+
+        let other = try store.createProject(name: "仍为空", colorToken: "sand")
+        try store.deleteProject(try XCTUnwrap(store.deletionRequest(for: other.id)))
+        XCTAssertTrue(store.projects.isEmpty)
+        XCTAssertEqual(store.deletedProjects.map(\.id), [other.id, project.id])
+    }
+
+    /// 重开、导出、恢复和清空都涵盖原有已删除念头，同时阻止过期编辑和归类。
+    @MainActor
+    func testProjectTrashSurvivesReopenExportsAndClearsAtomically() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("Board.sqlite")
+        let container = try BoardRepository.makeContainer(storeURL: url)
+        let store = try BoardRepository(container: container)
+        let a = try store.createProject(name: "书房", colorToken: "sage")
+        let b = try store.createProject(name: "旅行", colorToken: "slate")
+        let c = try store.createProject(name: "保留", colorToken: "taupe")
+        let active = try store.createIdea(text: "原文", source: .speech, projectID: a.id)
+        let hidden = try store.createIdea(text: "已删除", source: .typed, projectID: a.id)
+        let tripIdea = try store.createIdea(text: "路线", source: .typed, projectID: b.id)
+        let keep = try store.createIdea(text: "保留正文", source: .typed, projectID: c.id)
+        let unassigned = try store.createIdea(text: "原未归类", source: .typed, projectID: nil)
+        try store.softDeleteIdea(hidden.id)
+        try store.setProjectPinned(a.id, pinned: true)
+        let original = store.ideas
+        try store.deleteProject(try XCTUnwrap(store.deletionRequest(for: a.id)))
+        XCTAssertNil(store.deletedProjects.first?.pinnedAt)
+        XCTAssertThrowsError(try store.createIdea(text: "过期草稿", source: .typed, projectID: a.id)) {
+            XCTAssertEqual($0 as? BoardRepositoryError, .projectInTrash)
+        }
+        XCTAssertThrowsError(try store.updateIdea(unassigned.id, text: unassigned.text, projectID: a.id))
+        XCTAssertThrowsError(try store.moveToUnclassified(active.id))
+        XCTAssertThrowsError(try store.permanentlyDeleteProject(c.id))
+        XCTAssertEqual(store.ideas, original)
+
+        var fail = false
+        let reopened = try BoardRepository(container: BoardRepository.makeContainer(storeURL: url)) { context in
+            if fail { throw CocoaError(.fileWriteUnknown) }
+            try context.save()
+        }
+        try reopened.restoreUnassignedIdeas()
+        XCTAssertEqual(reopened.ideas, original)
+        XCTAssertEqual(reopened.deletedProjects.map(\.id), [a.id])
+        let export = try XCTUnwrap(JSONSerialization.jsonObject(with: reopened.exportData(driftEnabled: false)) as? [String: Any])
+        let projects = try XCTUnwrap(export["projects"] as? [[String: Any]])
+        XCTAssertEqual(projects.count, 3)
+        XCTAssertNotNil(projects.first { $0["id"] as? String == a.id.uuidString }?["deletedAt"])
+        XCTAssertEqual((export["ideas"] as? [[String: Any]])?.count, original.count)
+        try reopened.restoreProject(a.id)
+        XCTAssertNil(reopened.projects.first(where: { $0.id == a.id })?.pinnedAt)
+        XCTAssertEqual(reopened.activeIdeas(in: a.id).map(\.id), [active.id])
+        XCTAssertEqual(reopened.deletedIdeas(in: a.id).map(\.id), [hidden.id])
+
+        try reopened.deleteProject(try XCTUnwrap(reopened.deletionRequest(for: a.id)))
+        try reopened.deleteProject(try XCTUnwrap(reopened.deletionRequest(for: b.id)))
+        fail = true
+        XCTAssertThrowsError(try reopened.emptyProjectTrash())
+        XCTAssertEqual(reopened.deletedProjects.map(\.id), [b.id, a.id])
+        XCTAssertEqual(reopened.ideas, original)
+        fail = false
+        try reopened.emptyProjectTrash()
+        let final = try BoardRepository(container: BoardRepository.makeContainer(storeURL: url))
+        XCTAssertTrue(final.deletedProjects.isEmpty)
+        XCTAssertEqual(final.projects.map(\.id), [c.id])
+        XCTAssertEqual(Set(final.ideas.map(\.id)), [keep.id, unassigned.id])
+        XCTAssertFalse(final.ideas.contains { $0.id == tripIdea.id })
+        XCTAssertThrowsError(try final.restoreProject(a.id))
+    }
+
+    @MainActor
+    func testProjectColorEditsPreserveOtherProjectTokens() throws {
+        let container = try BoardRepository.makeContainer(inMemory: true)
+        let store = try BoardRepository(container: container)
+        let edited = try store.createProject(name: "色盘", colorToken: "slate")
+        let legacy = try store.createProject(name: "旧项目", colorToken: "sand")
+        let other = try store.createProject(name: "其他项目", colorToken: "sage")
+        for token in ["terracotta", "softTerracotta", "clay", "taupe", "sage", "slate"] {
+            try store.updateProject(edited.id, name: edited.name, colorToken: token)
+            let reloaded = try BoardRepository(container: container)
+            XCTAssertEqual(reloaded.projects.first { $0.id == edited.id }?.colorToken, token)
+            XCTAssertEqual(reloaded.projects.first { $0.id == legacy.id }, legacy)
+            XCTAssertEqual(reloaded.projects.first { $0.id == other.id }, other)
+        }
     }
 
     /// 用新容器重开真实文件，核对软删除还在且导出完整正文和设置。

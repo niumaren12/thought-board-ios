@@ -1,11 +1,10 @@
 # 小念头
 
-iPhone 原生单机看板。首轮以 iPhone 15 竖屏和 Grok 的 B「温柔小宇宙」交接图验收。构建基线为 Xcode 27.1 / iOS 27.1 SDK 或更新版本，部署目标为 iOS 17。
+iPhone 原生单机念头记录。首页固定显示排在前四位的项目，未归类念头独立滚动。项目超过四个时可在首页展开全部，底部保留文字和按住说话输入。左侧菜单也可查看全部项目。构建基线为 Xcode 27.1 / iOS 27.1 SDK 或更新版本，部署目标为 iOS 17。
 
-- SwiftUI 绘制自由画布、项目和编辑界面，布局使用当前容器尺寸与动态安全区。
+- SwiftUI 绘制首页、项目抽屉和编辑界面，布局使用当前容器尺寸与动态安全区。
 - SwiftData 保存正文、项目归属和软删除状态。Apple Speech 只使用设备端中文转写。
-- 设计和工程约束见 [本轮计划](docs/iphone15-local-plan.md)。
-- 气泡散落、直接拖动、复制和按住说话见 [小念头更新](docs/little-thought-update.md)。
+- 首页固定项目、展开和置顶见 [首页项目展开](docs/home-fixed-projects-20261128.md)。拖拽归类和编辑页取消归类见 [首页方向 B](docs/home-direction-b-20261128.md)。旧库迁移和上次真机更新见 [未归类首页](docs/unassigned-home-20261128.md)。
 
 ## 安装到自己的 iPhone
 

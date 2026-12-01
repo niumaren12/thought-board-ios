@@ -1,8 +1,54 @@
 import AVFoundation
-import Combine
 import SwiftUI
 
-/// 按住录音时画布保持可见，音频中断统一通知正在显示的输入栏。
+@MainActor
+func makeSpeechCaptureService() -> any SpeechCaptureService {
+    #if DEBUG && targetEnvironment(simulator)
+    let environment = ProcessInfo.processInfo.environment
+    if environment["THOUGHT_BOARD_UI_TEST_STORE"] != nil, environment["THOUGHT_BOARD_UI_TEST_VOICE"] == "1" {
+        return UITestSpeechCapture()
+    }
+    #endif
+    return OnDeviceSpeechCapture()
+}
+
+extension VoiceCaptureState {
+    var inlineStatus: String? {
+        switch phase {
+        case .requestingPermission, .preparing: "准备收音…"
+        case .recording: notice ?? "正在录音 · 松手停止"
+        case .finalizing: "正在整理转写…"
+        default: notice ?? (draftWriteFailed ? "文字暂时保留在本页。" : nil)
+        }
+    }
+}
+
+struct InlineVoiceButton: View {
+    let capture: VoiceCaptureState
+    let size: CGFloat
+    let identifier: String
+    let onPress: (VoicePressEvent) -> Void
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let recording = capture.phase == .recording
+        ZStack {
+            Circle().fill(contrast == .increased ? Cosmos.accessibleAccent : Cosmos.accent)
+                .opacity(capture.phase == .finalizing ? 0.68 : 1)
+            Image(systemName: recording ? "waveform" : "mic")
+                .font(.system(size: size * 0.35, weight: .medium))
+                .foregroundStyle(Cosmos.surface)
+        }
+        .accessibilityHidden(true)
+        .overlay {
+            VoicePressControl(label: capture.accessibilityRecording ? "结束本次录音" : "按住说话",
+                              hint: capture.inlineStatus, identifier: identifier, onPress: onPress)
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+/// 音频中断统一通知当前编辑器，回到前台保持停止收音。
 struct VoiceCaptureLifecycle: ViewModifier {
     var capture: VoiceCaptureState?
     @Environment(\.scenePhase) private var scenePhase

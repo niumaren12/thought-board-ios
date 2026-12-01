@@ -34,6 +34,10 @@ struct VoiceCaptureDraft: Codable {
     let projectID: UUID?
     var text: String
     var updatedAt = Date()
+    // 旧草稿文件只会存语音，因此缺省值也视为含语音。
+    var containsSpeech: Bool? = false
+
+    var source: IdeaSource { containsSpeech == false ? .typed : .speech }
 }
 
 struct VoiceCaptureDraftFile {
@@ -45,7 +49,7 @@ struct VoiceCaptureDraftFile {
         self.url = url
     }
 
-    /// 各项目独立保留原始转写，首页继续使用旧版的草稿路径。
+    /// 首页与各项目分别保留转写草稿。
     init(projectID: UUID?) {
         if let projectID {
             self.init(url: URL.applicationSupportDirectory
@@ -56,17 +60,15 @@ struct VoiceCaptureDraftFile {
         }
     }
 
-    /// 将上一版本留在共用路径的项目草稿移到原项目。
-    static func migrateLegacyProjectDraft() throws {
-        let source = VoiceCaptureDraftFile()
-        guard let draft = try source.load(), let projectID = draft.projectID else { return }
-        let target = VoiceCaptureDraftFile(projectID: projectID)
-        if let current = try target.load() {
-            if current.id == draft.id { try source.remove() }
-        } else {
-            try target.save(draft)
-            try source.remove()
+    /// 先持久化目标草稿再移除源文件，重试时保留两份不同的草稿。
+    func move(_ draft: VoiceCaptureDraft, to target: VoiceCaptureDraftFile, projectID: UUID?) throws {
+        if let current = try target.load(), !current.text.isEmpty {
+            if current.id == draft.id { try remove() }
+            return
         }
+        try target.save(VoiceCaptureDraft(id: draft.id, projectID: projectID, text: draft.text,
+                                          updatedAt: draft.updatedAt, containsSpeech: draft.containsSpeech))
+        try remove()
     }
 
     func load() throws -> VoiceCaptureDraft? {
@@ -106,11 +108,13 @@ final class VoiceCaptureState {
     private(set) var notice: String?
     private(set) var draftWriteFailed = false
     private(set) var accessibilityRecording = false
+    private(set) var dictatedCaret: Int?
 
     @ObservationIgnored private let projectID: UUID?
-    @ObservationIgnored private let write: (String, UUID, UUID?) throws -> Void
+    @ObservationIgnored private let write: ((VoiceCaptureDraft) throws -> Void)?
     @ObservationIgnored private let service: any SpeechCaptureService
-    @ObservationIgnored private let file: VoiceCaptureDraftFile
+    @ObservationIgnored private let file: VoiceCaptureDraftFile?
+    @ObservationIgnored private let recoverDraft: (() throws -> Void)?
     @ObservationIgnored private let isAlreadySaved: (UUID) -> Bool
     @ObservationIgnored private let finalizationTimeout: Duration
     @ObservationIgnored private var recognitionID = UUID()
@@ -119,51 +123,73 @@ final class VoiceCaptureState {
     @ObservationIgnored private var finishTimer: Task<Void, Never>?
     @ObservationIgnored private var pressActive = false
     @ObservationIgnored private var appIsActive = true
-    @ObservationIgnored private var committed = ""
+    @ObservationIgnored private var insertion: Insertion?
+    @ObservationIgnored private var queued: PendingPress?
     @ObservationIgnored private var transcript = SpeechTranscript()
     @ObservationIgnored private var lastPersistedText: String?
 
     init(projectID: UUID?, service: any SpeechCaptureService,
-         file: VoiceCaptureDraftFile = VoiceCaptureDraftFile(), finalizationTimeout: Duration = .seconds(2),
+         file: VoiceCaptureDraftFile? = VoiceCaptureDraftFile(), initialText: String = "",
+         finalizationTimeout: Duration = .seconds(2),
          isAlreadySaved: @escaping (UUID) -> Bool = { _ in false },
-         write: @escaping (String, UUID, UUID?) throws -> Void) {
+         recoverDraft: (() throws -> Void)? = nil,
+         write: ((VoiceCaptureDraft) throws -> Void)? = nil) {
         self.projectID = projectID
         self.write = write
         self.service = service
         self.file = file
+        self.recoverDraft = recoverDraft
         self.finalizationTimeout = finalizationTimeout
         self.isAlreadySaved = isAlreadySaved
-        self.draft = VoiceCaptureDraft(id: UUID(), projectID: projectID, text: "")
+        self.draft = VoiceCaptureDraft(id: UUID(), projectID: projectID, text: initialText)
+    }
+
+    private struct PendingPress {
+        var accessible: Bool
+        var selection: NSRange?
+    }
+
+    private struct Insertion {
+        let prefix: String
+        let suffix: String
     }
 
     var hasText: Bool { !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var canSave: Bool {
-        hasText && [.editing, .denied, .restricted, .unavailable].contains(phase)
+        hasText && !isCapturing && phase != .saved && phase != .closed
     }
-    var canBeginPress: Bool { [.idle, .editing, .saved, .closed].contains(phase) }
+    var canBeginPress: Bool { !isCapturing }
     var isCapturing: Bool { [.requestingPermission, .preparing, .recording, .finalizing].contains(phase) }
-    var canSwitchToText: Bool { [.denied, .restricted, .unavailable, .draftUnavailable].contains(phase) }
 
     /// 进入归属范围时恢复草稿，收音始终由明确的按压事件启动。
     func open() {
-        guard [.idle, .draftUnavailable].contains(phase) else { return }
+        guard [.idle, .closed, .saved, .draftUnavailable].contains(phase) else { return }
+        if phase == .saved {
+            draft = VoiceCaptureDraft(id: UUID(), projectID: projectID, text: "")
+            lastPersistedText = nil
+            dictatedCaret = nil
+        }
         do {
-            if let existing = try file.load(), !existing.text.isEmpty {
+            var existing = try file?.load()
+            if let saved = existing, isAlreadySaved(saved.id) {
+                try? file?.remove()
+                existing = nil
+            }
+            if existing?.text.isEmpty != false, let recoverDraft {
+                try recoverDraft()
+                existing = try file?.load()
+            }
+            if let existing, !existing.text.isEmpty, !isAlreadySaved(existing.id) {
                 guard existing.projectID == projectID else {
                     phase = .draftUnavailable
                     notice = "暂时读不到上次的草稿，稍后可以再试。"
                     return
                 }
-                if isAlreadySaved(existing.id) {
-                    try? file.remove()
-                } else {
-                    draft = existing
-                    committed = existing.text
-                    lastPersistedText = existing.text
-                    notice = "上次的文字还在。"
-                    phase = .editing
-                    return
-                }
+                draft = existing
+                lastPersistedText = existing.text
+                notice = "上次的文字还在。"
+                phase = .editing
+                return
             }
             phase = .idle
             notice = nil
@@ -174,13 +200,22 @@ final class VoiceCaptureState {
     }
 
     /// 无障碍激活可用两次操作完成录音，触摸则由按住、松手或取消收尾。
-    func press(_ event: VoicePressEvent) {
+    func press(_ event: VoicePressEvent, selection: NSRange? = nil) {
+        if phase == .finalizing {
+            switch event {
+            case .began: queued = PendingPress(accessible: false, selection: selection)
+            case .accessibilityActivate:
+                queued = queued == nil ? PendingPress(accessible: true, selection: selection) : nil
+            case .ended, .cancelled: queued = nil
+            }
+            return
+        }
         switch event {
         case .began:
-            beginPress(accessible: false)
+            beginPress(PendingPress(accessible: false, selection: selection))
         case .accessibilityActivate:
             if accessibilityRecording { release() }
-            else { beginPress(accessible: true) }
+            else { beginPress(PendingPress(accessible: true, selection: selection)) }
         case .ended:
             if !accessibilityRecording { release() }
         case .cancelled:
@@ -189,17 +224,19 @@ final class VoiceCaptureState {
     }
 
     /// 权限弹窗会接管当前按压，授权后等下一次明确操作再开麦。
-    private func beginPress(accessible: Bool) {
-        if phase == .draftUnavailable { open() }
-        guard canBeginPress, appIsActive else { return }
-        if phase == .saved || phase == .closed {
-            draft = VoiceCaptureDraft(id: UUID(), projectID: projectID, text: "")
-            committed = ""
-            lastPersistedText = nil
-            draftWriteFailed = false
+    private func beginPress(_ press: PendingPress) {
+        if phase == .draftUnavailable, !hasText { open() }
+        if phase == .saved || phase == .closed { open() }
+        guard canBeginPress, appIsActive, phase != .draftUnavailable else { return }
+        let text = draft.text
+        if let selection = press.selection, let range = Range(selection, in: text) {
+            insertion = Insertion(prefix: String(text[..<range.lowerBound]), suffix: String(text[range.upperBound...]))
+        } else {
+            insertion = Insertion(prefix: text, suffix: "")
         }
+        dictatedCaret = nil
         pressActive = true
-        accessibilityRecording = accessible
+        accessibilityRecording = press.accessible
         let requestID = UUID()
         recognitionID = requestID
         let needsNewPress = service.needsPermission
@@ -265,41 +302,25 @@ final class VoiceCaptureState {
             guard let self else { return }
             try? await Task.sleep(for: self.finalizationTimeout)
             guard !Task.isCancelled, self.recognitionID == id, self.phase == .finalizing else { return }
-            self.stop(phase: .editing, notice: self.hasText ? "已保留当前文字，可再校对。" : "没听清，可以再说一次。")
+            self.stop(phase: .editing, notice: self.hasText ? "已保留当前文字，可再校对。" : "没听清，可以再说一次。",
+                      continueQueuedPress: true)
         }
     }
 
-    /// 权限或设备能力不可用时，让用户返回文字输入。
-    func useEditableText() {
-        guard phase != .draftUnavailable else { return }
-        stop(phase: .editing)
-    }
-
-    /// 点编辑区直接用文字输入，也保留未能读出的磁盘草稿。
-    func useEditableTextIfNeeded() {
-        if canSwitchToText { useEditableText() }
-    }
-
-    /// 收起失败提示并保留最后一份转写。
-    func dismissNotice() {
-        useEditableTextIfNeeded()
-        notice = nil
-    }
-
     func updateText(_ value: String) {
-        guard phase == .editing else { return }
-        committed = value
+        guard !isCapturing, phase != .saved, value != draft.text else { return }
+        dictatedCaret = nil
         persist(value)
     }
 
-    /// 自然结束及手动校对共用同一保存路径，同一草稿 ID 在重试时保持不变。
+    /// 仅明确确认才保存，同一草稿 ID 在重试时保持不变。
     @discardableResult
     func confirmSave() -> Bool {
-        guard canSave else { return false }
+        guard canSave, let write else { return false }
         do {
-            try write(draft.text, draft.id, draft.projectID)
+            try write(draft)
             phase = .saved
-            try? file.remove()
+            if draft.source == .speech { try? file?.remove() }
             return true
         } catch {
             phase = .editing
@@ -308,12 +329,25 @@ final class VoiceCaptureState {
         }
     }
 
-    func sceneActive() { appIsActive = true }
-
-    /// 跳去系统设置后允许下一次按压重新检查授权。
-    func willOpenSettings() {
-        if phase == .denied || phase == .restricted { useEditableText() }
+    /// 放弃失败时保留全文，只有磁盘草稿移除成功才允许关闭。
+    func discard() -> Bool {
+        interrupted()
+        do {
+            try file?.remove()
+            transcript = SpeechTranscript()
+            draft = VoiceCaptureDraft(id: UUID(), projectID: projectID, text: "")
+            lastPersistedText = nil
+            notice = nil
+            draftWriteFailed = false
+            phase = .closed
+            return true
+        } catch {
+            notice = "没能放弃草稿，文字仍保留在这里。"
+            return false
+        }
     }
+
+    func sceneActive() { appIsActive = true }
 
     /// 系统授权面板可能导致 inactive，仍让权限流程结束，但丢弃开麦意图。
     func sceneInactive(background: Bool) {
@@ -337,7 +371,7 @@ final class VoiceCaptureState {
         stop(phase: .closed)
     }
 
-    /// 一次按住只收一个任务。仅松手后的正常最终结果自动保存。
+    /// 一次按住只收一个任务，最终回调仅落定草稿。
     private func receive(_ event: SpeechCaptureEvent, id: UUID) {
         guard recognitionID == id, [.recording, .finalizing].contains(phase) else { return }
         switch event {
@@ -345,15 +379,20 @@ final class VoiceCaptureState {
             transcript.notePause()
         case .transcript(let update):
             transcript.update(update)
-            persist(SpeechTranscript.join(committed, transcript.text))
-            if !transcript.text.isEmpty { silenceTimer?.cancel(); notice = nil }
+            if let insertion, !transcript.text.isEmpty {
+                let prefix = insertion.prefix + transcript.text
+                draft.containsSpeech = true
+                dictatedCaret = prefix.utf16.count
+                persist(prefix + insertion.suffix)
+                silenceTimer?.cancel()
+                notice = nil
+            }
         case .finished:
-            let saveOnRelease = phase == .finalizing && !transcript.text.isEmpty
+            let hasResult = !transcript.text.isEmpty
             if phase == .recording {
                 interrupted()
             } else {
-                stop(phase: .editing, notice: saveOnRelease ? nil : "没听清，可以再说一次。")
-                if saveOnRelease { confirmSave() }
+                stop(phase: .editing, notice: hasResult ? nil : "没听清，可以再说一次。", continueQueuedPress: true)
             }
         case .failure:
             if phase == .recording {
@@ -365,7 +404,10 @@ final class VoiceCaptureState {
     }
 
     /// 先作废当前回调，再释放资源和保留已收到的文字。
-    private func stop(phase: Phase, notice: String? = nil) {
+    private func stop(phase: Phase, notice: String? = nil, continueQueuedPress: Bool = false) {
+        let next = continueQueuedPress ? queued : nil
+        queued = nil
+        let caret = dictatedCaret
         recognitionID = UUID()
         permissionTask?.cancel()
         permissionTask = nil
@@ -374,16 +416,21 @@ final class VoiceCaptureState {
         pressActive = false
         accessibilityRecording = false
         service.cancel()
-        committed = SpeechTranscript.join(committed, transcript.text)
+        insertion = nil
         transcript = SpeechTranscript()
-        persist(committed, force: draftWriteFailed)
+        if draftWriteFailed { persist(draft.text, force: true) }
         self.notice = notice
         self.phase = phase
+        if var next {
+            if next.selection != nil, let caret { next.selection = NSRange(location: caret, length: 0) }
+            beginPress(next)
+        }
     }
 
     /// 写回实际文本。清空已恢复草稿时移除原文件。
     private func persist(_ text: String, force: Bool = false) {
         draft.text = text
+        guard let file, draft.source == .speech, phase != .draftUnavailable else { return }
         guard force || lastPersistedText != text else { return }
         draft.updatedAt = Date()
         do {

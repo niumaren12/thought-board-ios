@@ -1,5 +1,15 @@
 import SwiftUI
 import UIKit
+import CoreTransferable
+
+private struct ProjectIdeaReorder: Codable, Transferable {
+    let id: UUID
+    let scope: UUID
+
+    static var transferRepresentation: some TransferRepresentation {
+        CodableRepresentation(contentType: .data).visibility(.ownProcess)
+    }
+}
 
 struct ProjectDetail: View {
     private enum RowIdentity: Hashable {
@@ -9,15 +19,13 @@ struct ProjectDetail: View {
 
     let project: ProjectRecord
     let repository: BoardRepository
-    @Binding var draft: String
-    let onWrite: () -> Void
-    let onSpeak: (VoicePressEvent) -> Void
+    let capture: VoiceCaptureState?
     let onEditIdea: (UUID) -> Void
     let onEditProject: () -> Void
-    let onMoveToCanvas: (IdeaRecord) -> Void
-    let onNotice: (String) -> Void
+    let onMoveToUnclassified: (IdeaRecord) -> Void
+    let onDeleteProject: () -> Void
+    let onNotice: (String, (() -> Void)?) -> Void
     let notice: Notice?
-    var voice: VoiceCaptureState? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -26,27 +34,21 @@ struct ProjectDetail: View {
     @State private var showsDeleted = false
     @State private var purging: IdeaRecord?
     @State private var swipeReveal: ProjectSwipeReveal?
-    @State private var showsCopyOptions = false
-    @State private var pendingCopyCount: Int?
+    @State private var showsProjectActions = false
+    @State private var dockHasContent = false
     @State private var copyToast: CopyToast?
-    @State private var dockAvailableHeight: CGFloat?
-    @State private var batchSelection: Set<UUID>? = Self.initialBatchSelection
+    @State private var dockAvailableHeight: CGFloat = 0
+    @State private var dockExpanded = false
+    @State private var batchSelection: Set<UUID>?
+    @State private var pendingDeletion: Set<UUID>?
+    @State private var reorderScope = UUID()
+    @State private var reorderTarget: UUID?
     @ScaledMetric(relativeTo: .body) private var indexWidth: CGFloat = 24
     @ScaledMetric(relativeTo: .body) private var extraDigitWidth: CGFloat = 8
 
     private struct CopyToast: Identifiable {
         let id = UUID()
         let text: String
-    }
-
-    /// 模拟器可验证定稿的批量态。正式入口等页头方案定稿后接入。
-    private static var initialBatchSelection: Set<UUID>? {
-        #if DEBUG && targetEnvironment(simulator)
-        let environment = ProcessInfo.processInfo.environment
-        if environment["THOUGHT_BOARD_UI_TEST_STORE"] != nil,
-           environment["THOUGHT_BOARD_UI_TEST_BATCH"] == "1" { return [] }
-        #endif
-        return nil
     }
 
     var body: some View {
@@ -57,7 +59,7 @@ struct ProjectDetail: View {
         VStack(spacing: 0) {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    header(activeCount: active.count)
+                    header(activeCount: active.count, deletedCount: deleted.count)
                     ForEach(Array(active.enumerated()), id: \.element.id) { index, idea in
                         Group {
                             if let batchSelection {
@@ -75,8 +77,8 @@ struct ProjectDetail: View {
                             .padding(.vertical, 18)
                     }
                     if !deleted.isEmpty {
-                        deletedToggle(count: deleted.count)
-                        if showsDeleted {
+                        deletedToggle(count: deleted.count).disabled(batchSelection != nil)
+                        if showsDeleted && batchSelection == nil {
                             ForEach(Array(deleted.enumerated()), id: \.element.id) { index, idea in
                                 deletedRow(idea, index: active.count + index + 1, numberColumn: numberColumn)
                                     .id(RowIdentity.deleted(idea.id))
@@ -89,21 +91,30 @@ struct ProjectDetail: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .scrollIndicators(.hidden)
-            if let notice {
+            if let notice, !dockExpanded {
                 QuietNotice(text: notice.text, actionLabel: notice.actionLabel, action: notice.action)
             }
             if let batchSelection {
                 batchBar(active: active, selection: batchSelection)
-            } else {
-                InputDock(placeholder: "为\(project.name)添个念头…", text: $draft,
-                          onFocus: { _ in }, onSend: onWrite, onSpeak: onSpeak,
-                          maximumHeight: dockAvailableHeight, voice: voice)
+            } else if let capture {
+                if !dockHasContent && capture.draft.text.isEmpty { copyButtons }
+                InputDock(placeholder: "为\(project.name)添个念头…", capture: capture,
+                          onFocus: { _ in },
+                          maximumHeight: dockAvailableHeight - 8,
+                          upperContentHeight: notice == nil ? 0 : 52,
+                          onExpanded: { dockExpanded = $0 }, onContentsChanged: { dockHasContent = $0 },
+                          inputIdentifier: "project-idea-input")
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dockAvailableHeight = $0 }
         .overlay(alignment: .top, content: copyToastOverlay)
+        .accessibilityHidden(showsProjectActions)
+        .overlay(alignment: .topTrailing) {
+            if showsProjectActions { projectMenuOverlay }
+        }
         .background(Cosmos.canvas.ignoresSafeArea())
         .navigationBarBackButtonHidden()
+        .background(ProjectEdgePop(isSelecting: batchSelection != nil, exitSelection: cancelSelection))
         .toolbar(.visible, for: .navigationBar)
         .toolbarBackground(Cosmos.canvas, for: .navigationBar)
         .toolbar {
@@ -117,12 +128,8 @@ struct ProjectDetail: View {
                 ToolbarItem(placement: .topBarTrailing) { trailingButton }
             }
         }
-        .onChange(of: deleted.count) { previous, current in
-            // 删除后回到收起态；恢复最后一条也结束本次展开。
-            if current > previous || current == 0 { showsDeleted = false }
-        }
-        .sheet(isPresented: $showsCopyOptions, onDismiss: showCopyToast) {
-            copyOptions(activeCount: active.count, deletedCount: deleted.count)
+        .onChange(of: deleted.count) { _, current in
+            if current == 0 { showsDeleted = false }
         }
         .task(id: copyToast?.id) {
             guard let id = copyToast?.id else { return }
@@ -130,6 +137,17 @@ struct ProjectDetail: View {
             guard !Task.isCancelled, copyToast?.id == id else { return }
             copyToast = nil
         }
+        .alert("删除这 \(pendingDeletion?.count ?? 0) 个念头？", isPresented: Binding(
+            get: { pendingDeletion != nil }, set: { if !$0 { pendingDeletion = nil } }
+        ), presenting: pendingDeletion) { selected in
+            Button("删除", role: .destructive) {
+                apply {
+                    try repository.softDeleteIdeas(selected, in: project.id)
+                    cancelSelection()
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { _ in Text("之后可在已删除中恢复。") }
         .alert("彻底删除这个念头？", isPresented: Binding(
             get: { purging != nil }, set: { if !$0 { purging = nil } }
         ), presenting: purging) { idea in
@@ -142,75 +160,91 @@ struct ProjectDetail: View {
     private var deletedNumber: Color { contrast == .increased ? Cosmos.accessibleInk : Cosmos.deletedNumber }
 
     private var backButton: some View {
-        RoundControl(icon: "chevron.left", label: "返回") { dismiss() }
+        RoundControl(icon: "chevron.left", label: "返回") {
+            if batchSelection != nil { cancelSelection() }
+            else { dismiss() }
+        }
     }
 
     @ViewBuilder
     private var trailingButton: some View {
         if batchSelection != nil {
-            Button { batchSelection = nil } label: {
+            Button(action: cancelSelection) {
                 Text("取消").font(CosmosType.font(15)).foregroundStyle(secondary)
                     .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("project-batch-cancel")
         } else {
-            copyButton
+            projectActions
         }
     }
 
     /// 只在有效卡片显示勾选圆，保留相同的编号、文字和时间排版。
+    @ViewBuilder
     private func batchRow(_ idea: IdeaRecord, index: Int, numberColumn: CGFloat, selected: Bool) -> some View {
         let number = String(format: "%02d", index)
-        return Button {
+        let row = Button {
             guard var batchSelection else { return }
             if selected { batchSelection.remove(idea.id) } else { batchSelection.insert(idea.id) }
             self.batchSelection = batchSelection
         } label: {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 22))
-                    .foregroundStyle(selected ? Cosmos.accessibleAccent : Cosmos.accessibleInk)
+            HStack(alignment: .top, spacing: 0) {
+                Circle()
+                    .fill(selected ? Cosmos.accent : .clear)
+                    .overlay {
+                        if selected {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.white)
+                        } else {
+                            Circle().strokeBorder(Cosmos.secondary, lineWidth: 1)
+                        }
+                    }
+                    .frame(width: 22, height: 22)
+                    .frame(width: 44, height: 44, alignment: .topLeading)
                     .accessibilityHidden(true)
                 ideaPreview(idea, number: number, numberColumn: numberColumn)
+                    .frame(minHeight: 44)
             }
-            .padding(.horizontal, 15)
-            .padding(.vertical, 13)
-            .background(selected ? Cosmos.color(0xF4EBE4) : Cosmos.surface, in: RoundedRectangle(cornerRadius: 20))
-            .overlay(RoundedRectangle(cornerRadius: 20)
-                .strokeBorder(selected ? Cosmos.accent.opacity(0.42) : Cosmos.ink.opacity(0.06)))
-            .contentShape(Rectangle())
+            .modifier(ActiveCardSurface(fill: selected ? Cosmos.color(0xF4EBE4) : Cosmos.surface))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("第\(number)条，\(idea.text)")
         .accessibilityAddTraits(selected ? .isSelected : [])
+
+        // 多选中的横滑不执行操作，也不会被卡片视为点按。
+        if #available(iOS 18.0, *) {
+            row.gesture(ProjectRowPan(onUpdate: { _ in }, onEnd: { _ in }, onCancel: {}))
+        } else {
+            row
+        }
     }
 
-    /// 全选和提交同时以项目当前有效项为准。保存失败时保留多选状态。
+    /// 全选以当前有效项为准，删除以确认时的稳定标识为准。
     private func batchBar(active: [IdeaRecord], selection: Set<UUID>) -> some View {
         let available = Set(active.map(\.id))
         let selected = selection.intersection(available)
-        return HStack(spacing: 14) {
+        let allSelected = !available.isEmpty && selected == available
+        return HStack(spacing: 8) {
             Text("已选 \(selected.count)").font(CosmosType.font(15)).foregroundStyle(Cosmos.ink)
-            Button { batchSelection = available } label: {
-                Text("全选").font(CosmosType.font(15)).foregroundStyle(Cosmos.accessibleAccent)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button { batchSelection = allSelected ? [] : available } label: {
+                Text(allSelected ? "取消全选" : "全选")
+                    .font(CosmosType.font(15)).foregroundStyle(Cosmos.accessibleAccent)
                     .frame(minWidth: 44, minHeight: 44)
             }
-            .disabled(available.isEmpty || selected == available)
-            Spacer(minLength: 0)
-            Button {
-                apply {
-                    try repository.softDeleteIdeas(selected, in: project.id)
-                    batchSelection = nil
-                }
-            } label: {
+            .disabled(available.isEmpty)
+            .accessibilityIdentifier("project-batch-toggle-all")
+            Button { pendingDeletion = selected } label: {
                 Text("删除").font(CosmosType.font(15)).foregroundStyle(Cosmos.surface)
                     .padding(.horizontal, 26)
-                    .frame(minHeight: 44)
-                    .background(Cosmos.accessibleAccent.opacity(selected.isEmpty ? 0.38 : 1), in: Capsule())
+                    .frame(minWidth: 44, minHeight: 44)
+                    .background(selected.isEmpty ? Cosmos.deletedNumber : Cosmos.accessibleAccent, in: Capsule())
             }
             .disabled(selected.isEmpty)
             .accessibilityIdentifier("project-batch-delete")
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 22)
@@ -218,23 +252,61 @@ struct ProjectDetail: View {
         .overlay(alignment: .top) { Rectangle().fill(Cosmos.line).frame(height: 1) }
     }
 
-    private var copyButton: some View {
-        Button {
-            swipeReveal = nil
-            copyToast = nil
-            showsCopyOptions = true
+    /// 工具栏入口保留 44pt 命中区域。
+    private var projectActions: some View {
+        ProjectActionButton(ink: secondary) { showsProjectActions.toggle() }
+            .frame(width: 44, height: 44)
+    }
+
+    /// 按最长标签排布，点菜单外区域可关闭。
+    private var projectMenuOverlay: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.clear.contentShape(Rectangle())
+                .onTapGesture { showsProjectActions = false }
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 0) {
+                projectMenuItem("删除项目", role: .destructive) {
+                    capture?.interrupted()
+                    swipeReveal = nil
+                    onDeleteProject()
+                }
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .background(Cosmos.surface, in: RoundedRectangle(cornerRadius: 14))
+            .overlay {
+                RoundedRectangle(cornerRadius: 14).strokeBorder(Cosmos.line)
+                    .allowsHitTesting(false)
+            }
+            .shadow(color: Cosmos.ink.opacity(0.10), radius: 10, y: 4)
+            .padding(.trailing, 16)
+            .accessibilityElement(children: .contain)
+            .accessibilityAction(.escape) { showsProjectActions = false }
+        }
+    }
+
+    /// 菜单统一保留足够的触摸范围，危险操作同时有角色和颜色提示。
+    private func projectMenuItem(_ title: String, role: ButtonRole? = nil, action: @escaping () -> Void) -> some View {
+        Button(role: role) {
+            showsProjectActions = false
+            action()
         } label: {
-            Text("复制").font(CosmosType.font(15)).tracking(0.3)
-                .foregroundStyle(secondary)
-                .frame(minWidth: 44, minHeight: 44)
+            Text(title).font(CosmosType.font(15)).foregroundStyle(role == .destructive ? Cosmos.danger : Cosmos.ink)
+                .padding(.horizontal, 14)
+                .frame(minWidth: 60, maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier("copy-project")
+    }
+
+    /// 离开多选后恢复原列表、已删除区和输入草稿。
+    private func cancelSelection() {
+        pendingDeletion = nil
+        batchSelection = nil
     }
 
     /// 色点和标题共享点击范围，计数仍可单独被读到。
-    private func header(activeCount: Int) -> some View {
+    private func header(activeCount: Int, deletedCount: Int) -> some View {
         VStack(alignment: .leading, spacing: 24) {
             HStack(spacing: 17) {
                 Circle().fill(Cosmos.planet(project.colorToken, increased: contrast == .increased))
@@ -244,16 +316,16 @@ struct ProjectDetail: View {
                         .foregroundStyle(Cosmos.ink)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityAddTraits([.isHeader, .isButton])
-                        .accessibilityAction(.default, onEditProject)
+                        .accessibilityAction(.default) { if batchSelection == nil { onEditProject() } }
                         .accessibilityHint("编辑项目")
                         .accessibilityIdentifier("project-header")
-                    Text("\(activeCount) 个念头").font(CosmosType.font(12)).tracking(0.3)
+                    Text("\(activeCount) 个念头 · 已删除 \(deletedCount)").font(CosmosType.font(12)).tracking(0.3)
                         .monospacedDigit().foregroundStyle(secondary)
                         .accessibilityIdentifier("project-count")
                 }
             }
             .contentShape(Rectangle())
-            .onTapGesture(perform: onEditProject)
+            .onTapGesture { if batchSelection == nil { onEditProject() } }
             Text("把关于\(project.name)的念头，都放在这里。")
                 .font(CosmosType.font(13)).foregroundStyle(secondary)
         }
@@ -262,35 +334,103 @@ struct ProjectDetail: View {
         .padding(.bottom, 10)
     }
 
-    /// 整张有效卡片都能打开编辑。序号随显示次序变化。
+    /// 正文长按进入多选。右侧独立把手交给系统拖放，正文点按仍打开编辑。
     private func activeRow(_ idea: IdeaRecord, index: Int, numberColumn: CGFloat) -> some View {
         let number = String(format: "%02d", index)
+        let edit = {
+            swipeReveal = nil
+            onEditIdea(idea.id)
+        }
         return ProjectSwipeRow(
             id: idea.id, reveal: $swipeReveal,
-            rightSwipe: .init(title: "移回画布", identifier: "project-swipe-move", width: 96,
-                              ink: Cosmos.color(0x5F6E62), action: { onMoveToCanvas(idea) }),
+            rightSwipe: .init(
+                title: "移到未分类", identifier: "project-swipe-move", width: 96,
+                ink: Cosmos.color(0x5F6E62), action: { onMoveToUnclassified(idea) }
+            ),
             leftSwipe: .init(title: "删除", identifier: "project-swipe-delete", width: 54,
                              ink: Cosmos.danger, action: { softDelete(idea) })
         ) {
-            Button {
-                swipeReveal = nil
-                onEditIdea(idea.id)
-            } label: {
+            HStack(spacing: 0) {
                 ideaPreview(idea, number: number, numberColumn: numberColumn)
-                .padding(.horizontal, 17)
-                .padding(.top, 14)
-                .padding(.bottom, 12)
-                .background(Cosmos.surface, in: RoundedRectangle(cornerRadius: 20))
-                .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Cosmos.ink.opacity(0.06)))
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
+                .gesture(LongPressGesture().exclusively(before: TapGesture()).onEnded { action in
+                    switch action {
+                    case .first: beginSelection(with: idea.id)
+                    case .second: edit()
+                    }
+                })
+                .accessibilityElement(children: .ignore)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityLabel("第\(number)条，\(idea.text)")
+                .accessibilityAction(.default) { edit() }
+                .accessibilityAction(named: "选择") { beginSelection(with: idea.id) }
+                .accessibilityActions {
+                    Button("移到未分类") {
+                        swipeReveal = nil
+                        onMoveToUnclassified(idea)
+                    }
+                }
+                .accessibilityAction(named: "删除") { softDelete(idea) }
+
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 13))
+                    .foregroundStyle(secondary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                    .draggable(ProjectIdeaReorder(id: idea.id, scope: reorderScope))
+                    .accessibilityLabel("拖动第\(number)条念头排序")
+                    .accessibilityIdentifier("project-reorder-handle")
+                    .accessibilityAction(named: "上移") { moveIdea(idea.id, by: -1) }
+                    .accessibilityAction(named: "下移") { moveIdea(idea.id, by: 1) }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("第\(number)条，\(idea.text)")
-            .accessibilityAction(named: "移回画布") {
-                swipeReveal = nil
-                onMoveToCanvas(idea)
+            .modifier(ActiveCardSurface(fill: reorderTarget == idea.id ? Cosmos.thoughtStroke : Cosmos.surface))
+            .dropDestination(for: ProjectIdeaReorder.self) { items, _ in
+                guard items.count == 1, let item = items.first, item.scope == reorderScope else { return false }
+                reorderTarget = nil
+                let ids = repository.activeIdeas(in: project.id).map(\.id)
+                guard let target = ids.firstIndex(of: idea.id) else { return false }
+                return moveIdea(item.id, to: target, among: ids)
+            } isTargeted: { targeted in
+                if targeted { reorderTarget = idea.id }
+                else if reorderTarget == idea.id { reorderTarget = nil }
             }
-            .accessibilityAction(named: "删除") { softDelete(idea) }
+        }
+    }
+
+    private func beginSelection(with id: UUID) {
+        capture?.interrupted()
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        swipeReveal = nil
+        reorderTarget = nil
+        batchSelection = [id]
+    }
+
+    private func moveIdea(_ id: UUID, by offset: Int) {
+        let ids = repository.activeIdeas(in: project.id).map(\.id)
+        guard let from = ids.firstIndex(of: id) else { return }
+        _ = moveIdea(id, to: from + offset, among: ids)
+    }
+
+    private func moveIdea(_ id: UUID, to target: Int, among ids: [UUID]) -> Bool {
+        guard batchSelection == nil, ids.indices.contains(target),
+              let from = ids.firstIndex(of: id), from != target else { return false }
+        var reordered = ids
+        reordered.remove(at: from)
+        reordered.insert(id, at: target)
+        do {
+            guard let undo = try repository.reorderIdeas(reordered, in: project.id) else { return false }
+            onNotice("已调整念头顺序", {
+                do {
+                    if try !repository.undoIdeaOrder(undo) {
+                        onNotice("念头顺序已变化，无法撤销排序。", nil)
+                    }
+                } catch { onNotice("没能撤销排序，请再试一次。", nil) }
+            })
+            return true
+        } catch {
+            onNotice("没能保存排序，已保留原顺序。", nil)
+            return false
         }
     }
 
@@ -301,7 +441,7 @@ struct ProjectDetail: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(idea.text).font(CosmosType.font(15)).lineSpacing(4).lineLimit(4)
                     .foregroundStyle(Cosmos.ink)
-                Text(timeLabel(idea.createdAt)).font(CosmosType.font(11)).foregroundStyle(secondary)
+                Text(ideaTimeLabel(idea.createdAt)).font(CosmosType.font(11)).foregroundStyle(secondary)
             }
             .multilineTextAlignment(.leading)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -325,7 +465,7 @@ struct ProjectDetail: View {
         .buttonStyle(.plain)
         .padding(.top, 3)
         .accessibilityIdentifier("project-deleted-toggle")
-        .accessibilityValue(showsDeleted ? "已展开" : "已收起")
+        .accessibilityValue(showsDeleted && batchSelection == nil ? "已展开" : "已收起")
     }
 
     /// 展开态使用完整正文与同一序号列，恢复操作保留原有数据入口。
@@ -333,12 +473,10 @@ struct ProjectDetail: View {
         let number = String(format: "%02d", index)
         return ProjectSwipeRow(
             id: idea.id, reveal: $swipeReveal,
-            rightSwipe: .init(title: "恢复", identifier: "project-swipe-restore", width: 88,
-                              ink: Cosmos.surface, fill: Cosmos.planet("sage"), fontSize: 15,
-                              tracking: 0.4, action: { restore(idea) }),
-            leftSwipe: .init(title: "彻底删除", identifier: "project-swipe-purge", width: 108,
-                             ink: Cosmos.surface, fill: Cosmos.danger, fontSize: 14,
-                             tracking: 0.3, action: { requestPurge(idea) })
+            rightSwipe: .init(title: "恢复", identifier: "project-swipe-restore", width: 54,
+                              ink: Cosmos.color(0x5F6E62), action: { restore(idea) }),
+            leftSwipe: .init(title: "彻底删除", identifier: "project-swipe-purge", width: 96,
+                             ink: Cosmos.danger, action: { requestPurge(idea) })
         ) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 rowNumber(number, width: numberColumn, color: deletedNumber)
@@ -349,14 +487,11 @@ struct ProjectDetail: View {
                         .accessibilityLabel("已删除，第\(number)条，\(idea.text)")
                         .accessibilityAction(named: "恢复") { restore(idea) }
                         .accessibilityAction(named: "彻底删除") { requestPurge(idea) }
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 16) { recoveryActions(idea) }
-                        VStack(alignment: .leading, spacing: 0) { recoveryActions(idea) }
-                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.horizontal, 17)
+            .frame(minHeight: 44)
             .background(Cosmos.canvas)
         }
     }
@@ -367,32 +502,13 @@ struct ProjectDetail: View {
             .accessibilityHidden(true)
     }
 
-    @ViewBuilder
-    private func recoveryActions(_ idea: IdeaRecord) -> some View {
-        actionButton("恢复") { restore(idea) }
-        actionButton("彻底删除") { requestPurge(idea) }
-    }
-
-    private func actionButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title).font(CosmosType.font(12)).foregroundStyle(Cosmos.accessibleInk)
-                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
-        }.buttonStyle(.plain)
-    }
-
-    /// 相邻日期使用稿面中的短时间文案，更早的记录使用本机日期格式。
-    private func timeLabel(_ date: Date) -> String {
-        let calendar = Calendar.current
-        if calendar.isDateInToday(date) { return Date.now.timeIntervalSince(date) < 60 ? "刚刚" : "今天" }
-        if calendar.isDateInYesterday(date) { return "昨天" }
-        return date.formatted(date: .abbreviated, time: .omitted)
-    }
-
     /// 关闭滑动状态并保存可恢复的删除时间。
     private func softDelete(_ idea: IdeaRecord) {
         swipeReveal = nil
-        apply { try repository.softDeleteIdea(idea.id) }
+        apply {
+            try repository.softDeleteIdea(idea.id)
+            showsDeleted = false
+        }
     }
 
     /// 恢复沿用原记录，列表按原创建时间重排。
@@ -412,83 +528,39 @@ struct ProjectDetail: View {
         do {
             try withAnimation(.easeInOut(duration: reduceMotion ? 0.10 : 0.24), operation)
         } catch BoardRepositoryError.saveFailed {
-            onNotice("没能保存，念头还在这里。")
+            onNotice("没能保存，念头还在这里。", nil)
         } catch {
-            onNotice(error.localizedDescription)
+            onNotice(error.localizedDescription, nil)
         }
     }
 
-    /// 系统选项卡用实际计数，增大字体时可以上拉或滚动。
-    private func copyOptions(activeCount: Int, deletedCount: Int) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                Text("复制「\(project.name)」").font(CosmosType.font(17, medium: true)).tracking(0.2)
-                    .foregroundStyle(Cosmos.ink)
-                    .accessibilityAddTraits(.isHeader)
-                    .padding(.bottom, 12)
-                VStack(spacing: 0) {
-                    copyOption("复制全部（包括已删除）", detail: "\(activeCount) 条有效，\(deletedCount) 条已删除",
-                               id: "copy-project-all", scope: .all)
-                    Rectangle().fill(Cosmos.line).frame(height: 1).accessibilityHidden(true)
-                    copyOption("复制项目和想法", detail: "\(activeCount) 个念头，不含已删除",
-                               id: "copy-project-active", scope: .active)
-                    Rectangle().fill(Cosmos.line).frame(height: 1).accessibilityHidden(true)
-                    copyOption("只复制想法", detail: "仅复制 \(activeCount) 条有效念头",
-                               id: "copy-project-ideas", scope: .ideas)
-                }
-                .background(Cosmos.canvas, in: RoundedRectangle(cornerRadius: 16))
-                Button { showsCopyOptions = false } label: {
-                    Text("取消").font(CosmosType.font(15)).foregroundStyle(secondary)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("copy-project-cancel")
-                .padding(.top, 5)
-            }
-            .padding(.horizontal, 24)
-            .padding(.top, 19)
-            .padding(.bottom, 8)
+    /// 空草稿时在输入栏上方提供三种直接复制。标签可在窄屏或大字号下自然换行。
+    private var copyButtons: some View {
+        HStack(spacing: 8) {
+            copyOption("复制全部（包括已删除）", id: "copy-project-all", scope: .all)
+            copyOption("复制项目和想法", id: "copy-project-active", scope: .active)
+            copyOption("只复制想法", id: "copy-project-ideas", scope: .ideas)
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.medium, .large] : [.height(284), .large])
-        .presentationBackground(Cosmos.surface)
-        .presentationCornerRadius(32)
-        .presentationDragIndicator(.visible)
+        .padding(.horizontal, 22)
     }
 
-    /// 整行可以点击，标题和说明以一个无障碍按钮朗读。
-    private func copyOption(_ title: String, detail: String, id: String, scope: ProjectCopyScope) -> some View {
+    private func copyOption(_ title: String, id: String, scope: ProjectCopyScope) -> some View {
         Button { copyProject(scope) } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(CosmosType.font(15)).foregroundStyle(Cosmos.ink)
-                Text(detail).font(CosmosType.font(11)).foregroundStyle(secondary)
-            }
-            .multilineTextAlignment(.leading)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity, minHeight: 51, alignment: .leading)
-            .contentShape(Rectangle())
+            Text(title).font(CosmosType.font(13)).foregroundStyle(secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(title)
-        .accessibilityValue(detail)
         .accessibilityIdentifier(id)
     }
 
-    /// 仅在明确选择后写入剪贴板，计数与写入文字同时生成。
+    /// 写入剪贴板并立即播报提示。提示沿用页面现有的三秒寿命。
     private func copyProject(_ scope: ProjectCopyScope) {
         let content = repository.copyContent(for: project, scope: scope)
         UIPasteboard.general.string = content.text
-        pendingCopyCount = content.count
-        showsCopyOptions = false
-    }
-
-    /// 等系统选项卡完全退出，再显示并播报成功提示。
-    private func showCopyToast() {
-        guard let count = pendingCopyCount else { return }
-        pendingCopyCount = nil
-        let toast = CopyToast(text: "已复制 \(count) 条念头")
+        let toast = CopyToast(text: "已复制 \(content.count) 条念头")
         copyToast = toast
         AccessibilityNotification.Announcement(toast.text).post()
     }
@@ -511,15 +583,61 @@ struct ProjectDetail: View {
     }
 }
 
-private struct ProjectSwipeReveal: Equatable {
+/// 保留 UIKit 工具栏按钮的命中尺寸和无障碍标签。
+private struct ProjectActionButton: UIViewRepresentable {
+    let ink: Color
+    let onTap: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIButton {
+        let coordinator = context.coordinator
+        let button = UIButton(type: .system, primaryAction: UIAction { [weak coordinator] _ in
+            coordinator?.tap?()
+        })
+        button.setImage(UIImage(systemName: "ellipsis", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20)),
+                        for: .normal)
+        button.accessibilityLabel = "项目操作"
+        button.accessibilityIdentifier = "project-actions"
+        return button
+    }
+
+    func updateUIView(_ button: UIButton, context: Context) {
+        context.coordinator.tap = onTap
+        button.tintColor = UIColor(ink)
+    }
+
+    final class Coordinator {
+        var tap: (() -> Void)?
+    }
+}
+
+/// 普通和多选有效卡片使用同一边距、轮廓和触控面。
+private struct ActiveCardSurface: ViewModifier {
+    let fill: Color
+
+    func body(content: Content) -> some View {
+        let card = RoundedRectangle(cornerRadius: 20)
+        content
+            .padding(.horizontal, 17)
+            .padding(.top, 14)
+            .padding(.bottom, 12)
+            .frame(minHeight: 44)
+            .background(fill, in: card)
+            .overlay { card.strokeBorder(Cosmos.ink.opacity(0.06)).allowsHitTesting(false) }
+            .contentShape(Rectangle())
+    }
+}
+
+struct ProjectSwipeReveal: Equatable {
     enum Direction: Equatable { case left, right }
 
-    let ideaID: UUID
+    let rowID: UUID
     let direction: Direction
 }
 
 /// 卡片只在自己的槽里跟手。松手仅展开操作，只有按钮可以提交。
-private struct ProjectSwipeRow<Content: View>: View {
+struct ProjectSwipeRow<Content: View>: View {
     struct Action {
         let title: String
         let identifier: String
@@ -533,8 +651,9 @@ private struct ProjectSwipeRow<Content: View>: View {
 
     let id: UUID
     @Binding var reveal: ProjectSwipeReveal?
-    let rightSwipe: Action
+    let rightSwipe: Action?
     let leftSwipe: Action
+    var animatesReveal = true
     @ViewBuilder var content: () -> Content
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -545,7 +664,7 @@ private struct ProjectSwipeRow<Content: View>: View {
     @GestureState private var fallbackGestureActive = false
 
     private var settledDirection: ProjectSwipeReveal.Direction? {
-        reveal?.ideaID == id ? reveal?.direction : nil
+        reveal?.rowID == id ? reveal?.direction : nil
     }
 
     private var offset: CGFloat { dragOffset ?? position(settledDirection) }
@@ -569,7 +688,7 @@ private struct ProjectSwipeRow<Content: View>: View {
             .offset(x: offset)
             .background {
                 GeometryReader { geometry in
-                    if offset > 0 {
+                    if offset > 0, let rightSwipe {
                         button(rightSwipe, direction: .right, height: geometry.size.height)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     } else if offset < 0 {
@@ -578,7 +697,7 @@ private struct ProjectSwipeRow<Content: View>: View {
                     }
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 20))
+            .clipShape(RoundedRectangle(cornerRadius: animatesReveal ? 20 : 0))
             .contentShape(Rectangle())
     }
 
@@ -604,7 +723,7 @@ private struct ProjectSwipeRow<Content: View>: View {
     /// 固定槽宽随动态字体缩放，确保文字完整露出。
     private func position(_ direction: ProjectSwipeReveal.Direction?) -> CGFloat {
         switch direction {
-        case .right: rightSwipe.width * widthScale
+        case .right: (rightSwipe?.width ?? 0) * widthScale
         case .left: -leftSwipe.width * widthScale
         case nil: 0
         }
@@ -614,7 +733,7 @@ private struct ProjectSwipeRow<Content: View>: View {
     private func updateDrag(_ translation: CGFloat) {
         if dragOffset == nil {
             dragStart = settledDirection
-            if reveal?.ideaID != id { reveal = nil }
+            if reveal?.rowID != id { reveal = nil }
         }
         let minOffset = dragStart == .right ? 0 : position(.left)
         let maxOffset = dragStart == .left ? 0 : position(.right)
@@ -626,12 +745,12 @@ private struct ProjectSwipeRow<Content: View>: View {
         guard dragOffset != nil else { return }
         var destination = dragStart
         if translation >= 26 {
-            destination = dragStart == .left ? nil : .right
+            destination = dragStart == .left || rightSwipe == nil ? nil : .right
         } else if translation <= -26 {
             destination = dragStart == .right ? nil : .left
         }
-        withAnimation(.easeOut(duration: reduceMotion ? 0.10 : 0.18)) {
-            reveal = destination.map { ProjectSwipeReveal(ideaID: id, direction: $0) }
+        withAnimation(animatesReveal ? .easeOut(duration: reduceMotion ? 0.10 : 0.18) : nil) {
+            reveal = destination.map { ProjectSwipeReveal(rowID: id, direction: $0) }
             cancelDrag()
         }
     }
@@ -649,7 +768,8 @@ private struct ProjectSwipeRow<Content: View>: View {
             .onChanged { value in
                 let delta = value.translation
                 if fallbackAxis == nil {
-                    fallbackAxis = abs(delta.width) > abs(delta.height) ? .horizontal : .vertical
+                    let insideRow = value.startLocation.x > 26
+                    fallbackAxis = insideRow && abs(delta.width) > abs(delta.height) ? .horizontal : .vertical
                 }
                 if fallbackAxis == .horizontal { updateDrag(delta.width) }
             }
@@ -662,13 +782,14 @@ private struct ProjectSwipeRow<Content: View>: View {
 
 /// 先判断水平速度再接管，这样普通竖滑仍由项目列表接收。
 @available(iOS 18.0, *)
-private struct ProjectRowPan: UIGestureRecognizerRepresentable {
+struct ProjectRowPan: UIGestureRecognizerRepresentable {
     let onUpdate: (CGFloat) -> Void
     let onEnd: (CGFloat) -> Void
     let onCancel: () -> Void
+    var rightwardOnly = false
 
     /// 由 SwiftUI 保留代理，UIKit 自身只弱引用它。
-    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator(rightwardOnly: rightwardOnly) }
 
     /// 用单指平移识别，水平滑动时取消下层按钮的点击。
     func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
@@ -690,11 +811,22 @@ private struct ProjectRowPan: UIGestureRecognizerRepresentable {
     }
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        let rightwardOnly: Bool
+
+        init(rightwardOnly: Bool) { self.rightwardOnly = rightwardOnly }
+
         /// 开始时以速度区分横滑与列表竖滑。
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
             let velocity = pan.velocity(in: pan.view)
-            return abs(velocity.x) > abs(velocity.y)
+            return abs(velocity.x) > abs(velocity.y) && (!rightwardOnly || velocity.x > 0)
+        }
+
+        /// 系统左缘先判定返回，其他水平起手仍由卡片操作接管。
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRequireFailureOf other: UIGestureRecognizer) -> Bool {
+            guard let edge = other as? UIScreenEdgePanGestureRecognizer else { return false }
+            return edge.edges.contains(.left)
         }
 
         /// 列表先等待行手势判断方向，竖滑被拒绝后马上交还给滚动。
@@ -702,6 +834,96 @@ private struct ProjectRowPan: UIGestureRecognizerRepresentable {
                                shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
             guard let scroll = other.view as? UIScrollView else { return false }
             return other === scroll.panGestureRecognizer
+        }
+    }
+}
+
+/// 自定义返回按钮沿用导航控制器的原生左缘交互。多选优先消费一次返回。
+private struct ProjectEdgePop: UIViewControllerRepresentable {
+    let isSelecting: Bool
+    let exitSelection: () -> Void
+
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.isSelecting = isSelecting
+        controller.exitSelection = exitSelection
+        controller.connect()
+    }
+
+    static func dismantleUIViewController(_ controller: Controller, coordinator: ()) {
+        controller.disconnect()
+    }
+
+    final class Controller: UIViewController, UIGestureRecognizerDelegate {
+        var isSelecting = false
+        var exitSelection: (() -> Void)?
+        private weak var edge: UIGestureRecognizer?
+        private weak var previousDelegate: (any UIGestureRecognizerDelegate)?
+        private var edgeWasEnabled = false
+        private weak var contentGesture: UIGestureRecognizer?
+        private var contentWasEnabled = false
+
+        override func loadView() {
+            let placeholder = UIView()
+            placeholder.isUserInteractionEnabled = false
+            view = placeholder
+        }
+
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            if parent == nil { disconnect() }
+            else { connect() }
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            connect()
+        }
+
+        /// 仅在项目详情锁定左缘范围，离开时归还 UIKit 原有的代理和开关。
+        func connect() {
+            guard let navigationController, let edge = navigationController.interactivePopGestureRecognizer else { return }
+            if self.edge !== edge {
+                disconnect()
+                self.edge = edge
+                previousDelegate = edge.delegate
+                edgeWasEnabled = edge.isEnabled
+                if #available(iOS 26.0, *), let content = navigationController.interactiveContentPopGestureRecognizer {
+                    contentGesture = content
+                    contentWasEnabled = content.isEnabled
+                }
+            }
+            edge.delegate = self
+            if !edge.isEnabled { edge.isEnabled = true }
+            if contentGesture?.isEnabled == true { contentGesture?.isEnabled = false }
+        }
+
+        func disconnect() {
+            if let edge, edge.delegate === self {
+                edge.delegate = previousDelegate
+                edge.isEnabled = edgeWasEnabled
+                contentGesture?.isEnabled = contentWasEnabled
+            }
+            edge = nil
+            previousDelegate = nil
+            contentGesture = nil
+        }
+
+        /// 拒绝竖向起手。识别到多选返回后，结束选择并留在同一项目。
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let navigationController, navigationController.viewControllers.count > 1,
+                  navigationController.transitionCoordinator == nil,
+                  navigationController.presentedViewController == nil else { return false }
+            if let pan = gestureRecognizer as? UIPanGestureRecognizer {
+                let velocity = pan.velocity(in: gestureRecognizer.view)
+                guard abs(velocity.x) > abs(velocity.y) else { return false }
+            }
+            if isSelecting {
+                Task { @MainActor [weak self] in self?.exitSelection?() }
+                return false
+            }
+            return true
         }
     }
 }

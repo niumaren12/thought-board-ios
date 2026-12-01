@@ -91,10 +91,9 @@ struct SpeechTranscript {
         }
     }
 
-    /// 将独立说出的句子换行，保留用户已输入的换行。
+    /// 续接原文，不因停顿或重新按住而插入段落。
     static func join(_ prefix: String, _ suffix: String) -> String {
-        guard !prefix.isEmpty, !suffix.isEmpty else { return prefix + suffix }
-        return prefix + (prefix.hasSuffix("\n") || suffix.hasPrefix("\n") ? "" : "\n") + suffix
+        prefix + suffix
     }
 
     private static func words(in text: String) -> [Character] {

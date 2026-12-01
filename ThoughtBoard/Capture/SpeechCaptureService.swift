@@ -61,6 +61,7 @@ final class OnDeviceSpeechCapture: SpeechCaptureService {
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.requiresOnDeviceRecognition = true
             request.shouldReportPartialResults = true
+            request.addsPunctuation = true
             request.taskHint = .dictation
             let input = SpeechAudioInput(request: request)
             self.input = input
@@ -152,7 +153,7 @@ private final class SpeechAudioInput: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         request?.append(buffer)
-        guard time - lastSampleTime >= 1.0 / 18.0 else { return false }
+        guard request != nil, time - lastSampleTime >= 1.0 / 18.0 else { return false }
         lastSampleTime = time
 
         let count = Int(buffer.frameLength)

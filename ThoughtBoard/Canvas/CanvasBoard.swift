@@ -32,6 +32,7 @@ struct CanvasBoard: View {
     var headerInset: CGFloat = 0
     var viewportObscured = false
     var onDensityChange: (CanvasDensity) -> Void = { _ in }
+    var onOpenMenu: () -> Void = {}
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
@@ -80,6 +81,7 @@ struct CanvasBoard: View {
                 }
             }
             .frame(width: viewport.size.width, height: viewport.size.height, alignment: .topLeading)
+            .background { CanvasBackgroundSwipe(openMenu: onOpenMenu).allowsHitTesting(!suspended) }
             .contentShape(Rectangle())
             .clipped()
             .task(id: viewportObscured ? nil : request) {
@@ -213,7 +215,7 @@ struct CanvasBoard: View {
                             .monospacedDigit()
                             .layoutPriority(1)
                     }
-                    .foregroundStyle(Cosmos.surface)
+                    .foregroundStyle(Cosmos.planetInk(node.color ?? "clay"))
                 } else {
                     Text(node.previewText)
                         .font(CosmosType.font(14))
@@ -229,7 +231,7 @@ struct CanvasBoard: View {
             .frame(width: frame.width, height: frame.height)
             .background {
                 if let color = node.color {
-                    shape.fill(Cosmos.homeProjectFill(color, increased: contrast == .increased))
+                    shape.fill(Cosmos.planet(color, increased: contrast == .increased))
                 } else {
                     shape.fill(Cosmos.surface)
                     shape.stroke(Cosmos.thoughtStroke, lineWidth: 1)
@@ -438,6 +440,34 @@ struct CanvasBoard: View {
         hoverDelay?.cancel()
         drag = nil
         focusedProject = nil
+    }
+}
+
+/// 仅背景视图接收起手触点，节点原生控件和顶部、底部操作各自持有触摸。
+private struct CanvasBackgroundSwipe: UIViewRepresentable {
+    let openMenu: () -> Void
+
+    func makeUIView(context: Context) -> BackgroundView { BackgroundView() }
+
+    func updateUIView(_ view: BackgroundView, context: Context) { view.openMenu = openMenu }
+
+    final class BackgroundView: UIView {
+        var openMenu: (() -> Void)?
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(pan(_:))))
+            isAccessibilityElement = false
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        /// 方向与距离属于本轮工程建议值，由误触回归核对。
+        @objc private func pan(_ recognizer: UIPanGestureRecognizer) {
+            guard recognizer.state == .ended else { return }
+            let distance = recognizer.translation(in: self)
+            if distance.x > 44, distance.x > abs(distance.y) * 1.5 { openMenu?() }
+        }
     }
 }
 
