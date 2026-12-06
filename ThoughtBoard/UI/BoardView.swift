@@ -5,6 +5,7 @@ import CoreTransferable
 struct BoardView: View {
     let repository: BoardRepository
     var sync: BoardSyncSession? = nil
+    let quickCapture: QuickCaptureEntry
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.displayScale) private var displayScale
@@ -56,6 +57,8 @@ struct BoardView: View {
         }
         .modifier(VoiceCaptureLifecycle(capture: voice))
         .task { restoreVoice(in: path.last?.projectID) }
+        .onChange(of: quickCapture.pending?.id, initial: true) { _, _ in openQuickCaptureIfReady() }
+        .onChange(of: scenePhase) { _, _ in openQuickCaptureIfReady() }
         .task(id: scenePhase) {
             guard scenePhase == .active else { sync?.stopPhoneSync(); return }
             do {
@@ -540,6 +543,29 @@ struct BoardView: View {
         showsMenu = true
     }
 
+    /// 只在前台消费系统请求，在现有首页编辑器内开始录音或唤起键盘。
+    private func openQuickCaptureIfReady() {
+        guard scenePhase == .active, let mode = quickCapture.take() else { return }
+        guard route == nil, !showingExporter, pendingDeletion == nil else {
+            show("请先完成当前操作，再打开快记。")
+            return
+        }
+        showsMenu = false
+        homeCardMenu = nil
+        homeReveal = nil
+        path.removeAll()
+        restoreVoice(in: nil)
+        guard let homeCapture else { return }
+        homeCapture.sceneActive()
+        if mode == .voice {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            homeCapture.beginQuickCapture()
+        } else {
+            homeCapture.interrupted()
+            homeCapture.requestKeyboard()
+        }
+    }
+
     /// 首页和每个项目独立恢复草稿，切换页面时停止旧页面收音。
     private func restoreVoice(in projectID: UUID?) {
         if let voice, voice.draft.projectID == projectID { return }
@@ -588,6 +614,9 @@ struct BoardView: View {
         case .newProject: route = .project(nil)
         case .about: route = .about
         case .sync: route = .sync
+        case .authorizeVoice:
+            restoreVoice(in: nil)
+            Task { await homeCapture?.authorizeQuickCapture() }
         case .export: export()
         }
     }

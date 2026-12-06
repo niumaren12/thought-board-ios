@@ -1,6 +1,8 @@
 import AVFoundation
 import Foundation
+import OSLog
 import Speech
+import UIKit
 
 @MainActor
 final class OnDeviceSpeechCapture: SpeechCaptureService {
@@ -10,6 +12,8 @@ final class OnDeviceSpeechCapture: SpeechCaptureService {
     private var task: SFSpeechRecognitionTask?
     private var captureID = UUID()
     private var ownsSession = false
+    private var previousHapticsSetting: Bool?
+    private let logger = Logger(subsystem: "app.local.c53a19.thoughtboard", category: "VoiceCapture")
 
     var needsPermission: Bool {
         let speech = SFSpeechRecognizer.authorizationStatus()
@@ -17,7 +21,7 @@ final class OnDeviceSpeechCapture: SpeechCaptureService {
             || (speech == .authorized && AVAudioApplication.shared.recordPermission == .undetermined)
     }
 
-    /// 只在用户显式按下语音键时请求权限。
+    /// 由按住录音或明确的预授权操作请求系统权限。
     func requestAccess() async -> SpeechCaptureAccess {
         var speechStatus = SFSpeechRecognizer.authorizationStatus()
         if speechStatus == .notDetermined {
@@ -40,8 +44,8 @@ final class OnDeviceSpeechCapture: SpeechCaptureService {
         }
     }
 
-    /// 一次按住只用同一个音频引擎，本机语音不可用时直接结束。
-    func start(receive: @escaping @MainActor @Sendable (SpeechCaptureEvent) -> Void) throws {
+    /// 一次录音使用同一个音频引擎，按住录音继续沿用原来的停顿行为。
+    func start(autoStopAfter: TimeInterval?, receive: @escaping @MainActor @Sendable (SpeechCaptureEvent) -> Void) throws {
         cancel()
         guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")),
               recognizer.supportsOnDeviceRecognition, recognizer.isAvailable else {
@@ -51,6 +55,10 @@ final class OnDeviceSpeechCapture: SpeechCaptureService {
             try session.setCategory(.record, mode: .measurement, options: .allowBluetoothHFP)
             try session.setActive(true)
             ownsSession = true
+            if autoStopAfter != nil {
+                previousHapticsSetting = session.allowHapticsAndSystemSoundsDuringRecording
+                try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
+            }
 
             let engine = AVAudioEngine()
             let node = engine.inputNode
@@ -63,14 +71,14 @@ final class OnDeviceSpeechCapture: SpeechCaptureService {
             request.shouldReportPartialResults = true
             request.addsPunctuation = true
             request.taskHint = .dictation
-            let input = SpeechAudioInput(request: request)
+            let input = SpeechAudioInput(request: request, autoStopAfter: autoStopAfter)
             self.input = input
             let captureID = self.captureID
             node.installTap(onBus: 0, bufferSize: 1_024, format: format) { [weak self] buffer, _ in
-                if input.append(buffer) {
+                if let event = input.append(buffer) {
                     Task { @MainActor in
                         guard let self, self.captureID == captureID else { return }
-                        receive(.speechPause)
+                        receive(event)
                     }
                 }
             }
@@ -86,7 +94,12 @@ final class OnDeviceSpeechCapture: SpeechCaptureService {
                 let failed = error != nil
                 Task { @MainActor in
                     guard let self, self.captureID == captureID else { return }
-                    if let update { receive(.transcript(update)) }
+                    if let update {
+                        if autoStopAfter != nil, !update.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            input.noteTranscript()
+                        }
+                        receive(.transcript(update))
+                    }
                     if final, !failed, let update,
                        !update.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         receive(.finished)
@@ -97,13 +110,17 @@ final class OnDeviceSpeechCapture: SpeechCaptureService {
             }
             engine.prepare()
             try engine.start()
+            if autoStopAfter != nil {
+                logger.notice("语音快记已开始收音")
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
         } catch {
             cancel()
             throw error
         }
     }
 
-    /// 松手停麦，保留当前识别任务供回传最后的文字。
+    /// 停麦后保留当前识别任务，等待最后的文字。
     func finishInput() {
         if let engine {
             engine.inputNode.removeTap(onBus: 0)
@@ -111,6 +128,10 @@ final class OnDeviceSpeechCapture: SpeechCaptureService {
             self.engine = nil
             input?.finish()
             input = nil
+        }
+        if let previousHapticsSetting {
+            try? session.setAllowHapticsAndSystemSoundsDuringRecording(previousHapticsSetting)
+            self.previousHapticsSetting = nil
         }
         if ownsSession {
             try? session.setActive(false, options: .notifyOthersOnDeactivation)
@@ -127,16 +148,16 @@ final class OnDeviceSpeechCapture: SpeechCaptureService {
     }
 }
 
-/// 音频只在内存里喂给当前请求。静音只给文字归并提供线索。
+/// 音频只在内存里喂给当前请求，并报告短停顿和可配置的结束停顿。
 private final class SpeechAudioInput: @unchecked Sendable {
     private let lock = NSLock()
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var lastSampleTime: TimeInterval = 0
-    private var lastSpeechTime: TimeInterval?
-    private var pauseReported = false
+    private var silence: SpeechSilenceDetector
 
-    init(request: SFSpeechAudioBufferRecognitionRequest) {
+    init(request: SFSpeechAudioBufferRecognitionRequest, autoStopAfter: TimeInterval?) {
         self.request = request
+        silence = SpeechSilenceDetector(autoStopAfter: autoStopAfter)
     }
 
     /// 与音频 tap 同步，确保结束输入后不会再追加缓冲。
@@ -147,29 +168,30 @@ private final class SpeechAudioInput: @unchecked Sendable {
         request = nil
     }
 
-    /// 识别自然停顿，录音和识别任务持续进行。
-    func append(_ buffer: AVAudioPCMBuffer) -> Bool {
+    /// 已收到文字才允许静音结束，开麦触感或单纯噪声不会提前结束快记。
+    func noteTranscript() {
+        lock.lock()
+        defer { lock.unlock() }
+        silence.hasTranscript = true
+    }
+
+    /// 保留原来的声音能量采样，只将采样结果交给停顿检测。
+    func append(_ buffer: AVAudioPCMBuffer) -> SpeechCaptureEvent? {
         let time = ProcessInfo.processInfo.systemUptime
         lock.lock()
         defer { lock.unlock() }
         request?.append(buffer)
-        guard request != nil, time - lastSampleTime >= 1.0 / 18.0 else { return false }
+        guard request != nil, time - lastSampleTime >= 1.0 / 18.0 else { return nil }
         lastSampleTime = time
 
         let count = Int(buffer.frameLength)
-        guard count > 0, let channel = buffer.floatChannelData?.pointee else { return false }
+        guard count > 0, let channel = buffer.floatChannelData?.pointee else { return nil }
         var squareSum: Double = 0
         for index in stride(from: 0, to: count, by: 4) {
             let sample = Double(channel[index])
             squareSum += sample * sample
         }
         let decibels = 20 * log10(max(1e-7, sqrt(squareSum / Double((count + 3) / 4))))
-        if decibels >= -42 {
-            lastSpeechTime = time
-            pauseReported = false
-        }
-        let pause = !pauseReported && (lastSpeechTime.map { time - $0 >= 0.75 } ?? false)
-        if pause { pauseReported = true }
-        return pause
+        return silence.sample(voiced: decibels >= -42, at: time)
     }
 }

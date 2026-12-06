@@ -123,3 +123,36 @@ struct SpeechTranscript {
         return String(tail)
     }
 }
+
+/// 从最后一次检测到声音开始计时，短停顿用于标点，长停顿仅用于语音快记。
+struct SpeechSilenceDetector {
+    let autoStopAfter: TimeInterval?
+    private var lastSpeechTime: TimeInterval?
+    private var reportedShortPause = false
+    var hasTranscript = false
+    private var reportedSilenceLimit = false
+
+    init(autoStopAfter: TimeInterval?) {
+        self.autoStopAfter = autoStopAfter
+    }
+
+    mutating func sample(voiced: Bool, at time: TimeInterval) -> SpeechCaptureEvent? {
+        if voiced {
+            lastSpeechTime = time
+            reportedShortPause = false
+            reportedSilenceLimit = false
+            return nil
+        }
+        guard let lastSpeechTime else { return nil }
+        let silence = time - lastSpeechTime
+        if hasTranscript, let autoStopAfter, silence >= autoStopAfter, !reportedSilenceLimit {
+            reportedSilenceLimit = true
+            return .silenceLimit
+        }
+        if silence >= 0.75, !reportedShortPause {
+            reportedShortPause = true
+            return .speechPause
+        }
+        return nil
+    }
+}

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>app.local.c53a19.thoughtboard.capture</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>thoughtboard</string>
+			</array>
+		</dict>
+	</array>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_xiaoniantou._tcp</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>在同一局域网与自己配对的设备同步已保存的念头。</string>
+</dict>
+</plist>

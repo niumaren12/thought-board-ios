@@ -12,9 +12,10 @@ SUPPORTS_MACCATALYST = NO
 SDKROOT = auto
 MACOSX_DEPLOYMENT_TARGET = 14.0
 EXCLUDED_SOURCE_FILE_NAMES[sdk=iphone*] = MacBoardView.swift ThoughtBoardMacApp.swift
-EXCLUDED_SOURCE_FILE_NAMES[sdk=macosx*] = ThoughtBoardApp.swift BoardView.swift BoardSheets.swift ProjectDetail.swift CosmosStyle.swift CanvasBoard.swift SpeechCaptureService.swift VoiceCaptureView.swift
+EXCLUDED_SOURCE_FILE_NAMES[sdk=macosx*] = ThoughtBoardApp.swift BoardView.swift BoardSheets.swift ProjectDetail.swift CosmosStyle.swift CanvasBoard.swift SpeechCaptureService.swift VoiceCaptureView.swift CaptureThoughtIntent.swift AppShortcuts.xcstrings QuickCaptureEntry.swift
 GENERATE_INFOPLIST_FILE = YES
 INFOPLIST_FILE = SyncInfo.plist
+INFOPLIST_FILE[sdk=iphone*] = ThoughtBoard-iOS-Info.plist
 INFOPLIST_KEY_CFBundleDisplayName = 小念头
 ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon
 INFOPLIST_KEY_NSMicrophoneUsageDescription[sdk=iphone*] = 使用麦克风记录这条念头。

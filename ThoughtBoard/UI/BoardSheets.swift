@@ -513,7 +513,7 @@ struct ProjectEditSheet: View {
 }
 
 enum LocalMenuAction {
-    case close, openProject(UUID), deleteProject(UUID), newProject, trash, export, about, sync
+    case close, openProject(UUID), deleteProject(UUID), newProject, trash, export, about, sync, authorizeVoice
 }
 
 struct LocalMenuDrawer: View {
@@ -575,6 +575,9 @@ struct LocalMenuDrawer: View {
                             count: !sync.conflicts.isEmpty || sync.remoteConflictCount > 0
                                 ? sync.conflicts.count + sync.remoteConflictCount : nil) { action(.sync) }
                 }
+                menuRow("启用语音快记") { action(.authorizeVoice) }
+                    .accessibilityHint("提前授权麦克风和语音识别，方便直接录音")
+                    .accessibilityIdentifier("menu-authorize-voice")
                 menuRow("本机数据导出") { action(.export) }
                 menuRow("关于") { action(.about) }
             }

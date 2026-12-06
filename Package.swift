@@ -7,9 +7,9 @@ let package = Package(
     targets: [
         .target(name: "ThoughtBoard", path: "ThoughtBoard",
                 exclude: ["Capture/SpeechCaptureService.swift", "Capture/VoiceCaptureView.swift", "UI", "Resources", "Mac", "Platform",
-                          "ThoughtBoardApp.swift", "Canvas/CanvasBoard.swift"],
+                          "ThoughtBoardApp.swift", "Canvas/CanvasBoard.swift", "Intents"],
                 sources: ["Canvas/CanvasLayoutEngine.swift", "Capture/SpeechTranscript.swift",
-                          "Capture/VoiceCaptureState.swift", "Data"]),
+                          "Capture/VoiceCaptureState.swift", "Capture/QuickCaptureEntry.swift", "Data"]),
         .testTarget(name: "ThoughtBoardTests", dependencies: ["ThoughtBoard"], path: "ThoughtBoardTests")
     ]
 )

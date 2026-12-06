@@ -6,6 +6,7 @@ struct ThoughtBoardApp: App {
     @State private var repository: BoardRepository?
     @State private var syncSession: BoardSyncSession?
     @State private var failed = false
+    private let quickCapture = QuickCaptureEntry.shared
 
     init() { CosmosType.registerFonts() }
 
@@ -13,7 +14,7 @@ struct ThoughtBoardApp: App {
         WindowGroup {
             Group {
                 if let repository {
-                    BoardView(repository: repository, sync: syncSession)
+                    BoardView(repository: repository, sync: syncSession, quickCapture: quickCapture)
                 } else if failed {
                     ContentUnavailableView {
                         Label("没能打开本机数据", systemImage: "tray")
@@ -29,6 +30,9 @@ struct ThoughtBoardApp: App {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Cosmos.canvas.ignoresSafeArea())
             .preferredColorScheme(.light)
+            .onOpenURL { url in
+                if let mode = QuickCaptureMode(url: url) { quickCapture.submit(mode) }
+            }
             .task {
                 if repository == nil && !failed { openStore() }
             }
@@ -166,14 +170,24 @@ struct ThoughtBoardApp: App {
 /// 用确定的回调走完真实按压与松手界面，无需在模拟器读取麦克风。
 @MainActor
 final class UITestSpeechCapture: SpeechCaptureService {
-    let needsPermission = false
+    private(set) var needsPermission: Bool
+    private let unavailable: Bool
     private var receive: (@MainActor @Sendable (SpeechCaptureEvent) -> Void)?
     private var samples: Task<Void, Never>?
     private var ending: Task<Void, Never>?
 
-    func requestAccess() async -> SpeechCaptureAccess { .granted }
+    init(needsPermission: Bool = false, unavailable: Bool = false) {
+        self.needsPermission = needsPermission
+        self.unavailable = unavailable
+    }
 
-    func start(receive: @escaping @MainActor @Sendable (SpeechCaptureEvent) -> Void) {
+    func requestAccess() async -> SpeechCaptureAccess {
+        needsPermission = false
+        return .granted
+    }
+
+    func start(autoStopAfter: TimeInterval?, receive: @escaping @MainActor @Sendable (SpeechCaptureEvent) -> Void) throws {
+        if unavailable { throw SpeechCaptureError.unavailable }
         self.receive = receive
         samples = Task {
             try? await Task.sleep(for: .milliseconds(80))

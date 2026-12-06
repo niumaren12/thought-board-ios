@@ -12,6 +12,7 @@ enum SpeechCaptureError: Error {
 enum SpeechCaptureEvent: Sendable {
     case transcript(SpeechTranscriptUpdate)
     case speechPause
+    case silenceLimit
     case finished
     case failure
 }
@@ -24,7 +25,7 @@ enum VoicePressEvent {
 protocol SpeechCaptureService: AnyObject {
     var needsPermission: Bool { get }
     func requestAccess() async -> SpeechCaptureAccess
-    func start(receive: @escaping @MainActor @Sendable (SpeechCaptureEvent) -> Void) throws
+    func start(autoStopAfter: TimeInterval?, receive: @escaping @MainActor @Sendable (SpeechCaptureEvent) -> Void) throws
     func finishInput()
     func cancel()
 }
@@ -109,6 +110,11 @@ final class VoiceCaptureState {
     private(set) var draftWriteFailed = false
     private(set) var accessibilityRecording = false
     private(set) var dictatedCaret: Int?
+    private(set) var keyboardRequest: UUID?
+
+    /// 语音快记的连续静音时长，后续设置可在创建状态时传入。
+    nonisolated static let defaultQuickCaptureSilence: TimeInterval = 3
+    var isQuickCapture: Bool { quickBaseline != nil }
 
     @ObservationIgnored private let projectID: UUID?
     @ObservationIgnored private let write: ((VoiceCaptureDraft) throws -> Void)?
@@ -117,6 +123,9 @@ final class VoiceCaptureState {
     @ObservationIgnored private let recoverDraft: (() throws -> Void)?
     @ObservationIgnored private let isAlreadySaved: (UUID) -> Bool
     @ObservationIgnored private let finalizationTimeout: Duration
+    @ObservationIgnored private let quickCaptureSilence: TimeInterval
+    @ObservationIgnored private var authorizingQuickCapture = false
+    private var quickBaseline: VoiceCaptureDraft?
     @ObservationIgnored private var recognitionID = UUID()
     @ObservationIgnored private var permissionTask: Task<Void, Never>?
     @ObservationIgnored private var silenceTimer: Task<Void, Never>?
@@ -131,6 +140,7 @@ final class VoiceCaptureState {
     init(projectID: UUID?, service: any SpeechCaptureService,
          file: VoiceCaptureDraftFile? = VoiceCaptureDraftFile(), initialText: String = "",
          finalizationTimeout: Duration = .seconds(2),
+         quickCaptureSilence: TimeInterval = VoiceCaptureState.defaultQuickCaptureSilence,
          isAlreadySaved: @escaping (UUID) -> Bool = { _ in false },
          recoverDraft: (() throws -> Void)? = nil,
          write: ((VoiceCaptureDraft) throws -> Void)? = nil) {
@@ -140,6 +150,7 @@ final class VoiceCaptureState {
         self.file = file
         self.recoverDraft = recoverDraft
         self.finalizationTimeout = finalizationTimeout
+        self.quickCaptureSilence = quickCaptureSilence
         self.isAlreadySaved = isAlreadySaved
         self.draft = VoiceCaptureDraft(id: UUID(), projectID: projectID, text: initialText)
     }
@@ -161,7 +172,7 @@ final class VoiceCaptureState {
     var canBeginPress: Bool { !isCapturing }
     var isCapturing: Bool { [.requestingPermission, .preparing, .recording, .finalizing].contains(phase) }
 
-    /// 进入归属范围时恢复草稿，收音始终由明确的按压事件启动。
+    /// 进入归属范围时恢复草稿，等待明确的语音操作再收音。
     func open() {
         guard [.idle, .closed, .saved, .draftUnavailable].contains(phase) else { return }
         if phase == .saved {
@@ -201,6 +212,7 @@ final class VoiceCaptureState {
 
     /// 无障碍激活可用两次操作完成录音，触摸则由按住、松手或取消收尾。
     func press(_ event: VoicePressEvent, selection: NSRange? = nil) {
+        guard !isQuickCapture else { return }
         if phase == .finalizing {
             switch event {
             case .began: queued = PendingPress(accessible: false, selection: selection)
@@ -223,11 +235,77 @@ final class VoiceCaptureState {
         }
     }
 
+    /// 提前申请系统权限，授权后继续等待明确的语音入口。
+    func authorizeQuickCapture() async {
+        guard !authorizingQuickCapture, !isCapturing else { return }
+        authorizingQuickCapture = true
+        defer { authorizingQuickCapture = false }
+        switch await service.requestAccess() {
+        case .granted: notice = "语音快记已授权，下次可直接开麦。"
+        case .denied: notice = "请在系统设置中允许小念头使用麦克风和语音识别。"
+        case .restricted: notice = "这台设备限制了语音识别，可先输入文字。"
+        }
+    }
+
+    /// 仅在明确的语音入口开麦。首次需要权限时先进入键盘，不弹出权限请求。
+    func beginQuickCapture() {
+        if [.idle, .saved, .closed, .draftUnavailable].contains(phase) { open() }
+        guard canBeginPress, appIsActive, !authorizingQuickCapture else { return }
+        guard phase != .draftUnavailable else {
+            requestKeyboard()
+            return
+        }
+        guard !service.needsPermission else {
+            notice = "请先在本机设置中选择「启用语音快记」。现在可以输入文字。"
+            requestKeyboard()
+            return
+        }
+        quickBaseline = draft
+        beginPress(PendingPress(accessible: false, selection: nil))
+    }
+
+    /// 深链的键盘入口和语音失败都只请求一次输入框焦点。
+    func requestKeyboard() { keyboardRequest = UUID() }
+
+    func takeKeyboardRequest() -> Bool {
+        guard keyboardRequest != nil else { return false }
+        keyboardRequest = nil
+        return true
+    }
+
+    /// 点击结束与连续静音使用同一套停麦及最终转写处理。
+    func endQuickCapture() {
+        guard isQuickCapture else { return }
+        if phase == .requestingPermission || phase == .preparing {
+            stop(phase: hasText ? .editing : .idle)
+        } else {
+            release()
+        }
+    }
+
+    /// 只撤销本次转写，恢复开麦前的草稿及其来源。
+    func cancelQuickCapture() {
+        guard let original = quickBaseline else { return }
+        let hadSpeech = original.source == .speech
+            && !original.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        do {
+            if hadSpeech { try file?.save(original) }
+            else if lastPersistedText != nil { try file?.remove() }
+            draft = original
+            lastPersistedText = hadSpeech ? original.text : nil
+            dictatedCaret = nil
+            draftWriteFailed = false
+            stop(phase: hasText ? .editing : .idle)
+        } catch {
+            stop(phase: .editing, notice: "没能撤销本次转写，文字仍保留在这里。")
+        }
+    }
+
     /// 权限弹窗会接管当前按压，授权后等下一次明确操作再开麦。
     private func beginPress(_ press: PendingPress) {
         if phase == .draftUnavailable, !hasText { open() }
         if phase == .saved || phase == .closed { open() }
-        guard canBeginPress, appIsActive, phase != .draftUnavailable else { return }
+        guard canBeginPress, appIsActive, !authorizingQuickCapture, phase != .draftUnavailable else { return }
         let text = draft.text
         if let selection = press.selection, let range = Range(selection, in: text) {
             insertion = Insertion(prefix: String(text[..<range.lowerBound]), suffix: String(text[range.upperBound...]))
@@ -254,9 +332,9 @@ final class VoiceCaptureState {
         permissionTask = nil
         switch access {
         case .denied:
-            stop(phase: .denied, notice: "语音快记需要麦克风和语音识别权限。")
+            stopForSpeechFailure(.denied, notice: "语音快记需要麦克风和语音识别权限。")
         case .restricted:
-            stop(phase: .restricted, notice: "这台设备限制了语音识别，可先输入文字。")
+            stopForSpeechFailure(.restricted, notice: "这台设备限制了语音识别，可先输入文字。")
         case .granted:
             guard pressActive, appIsActive, !needsNewPress else {
                 stop(phase: hasText ? .editing : .idle)
@@ -267,7 +345,9 @@ final class VoiceCaptureState {
             guard recognitionID == id, pressActive, appIsActive else { return }
             do {
                 phase = .recording
-                try service.start { [weak self] event in self?.receive(event, id: id) }
+                try service.start(autoStopAfter: isQuickCapture ? quickCaptureSilence : nil) { [weak self] event in
+                    self?.receive(event, id: id)
+                }
                 guard recognitionID == id, phase == .recording else { return }
                 silenceTimer = Task { [weak self] in
                     try? await Task.sleep(for: .seconds(8))
@@ -276,14 +356,23 @@ final class VoiceCaptureState {
                     self.notice = "没听清，可以再说一次。"
                 }
             } catch SpeechCaptureError.unavailable {
-                stop(phase: .unavailable, notice: "这台设备暂不能本机转写，可先输入文字。")
+                let message = isQuickCapture ? "这台设备暂不能使用本机中文转写，已切回键盘。"
+                    : "这台设备暂不能本机转写，可先输入文字。"
+                stopForSpeechFailure(.unavailable, notice: message)
             } catch {
-                stop(phase: .unavailable, notice: "暂时无法用麦克风，刚才的文字还在。")
+                stopForSpeechFailure(.unavailable, notice: "暂时无法用麦克风，刚才的文字还在。")
             }
         }
     }
 
-    /// 松手立即停止收音，最多等待两秒后进入可编辑草稿。
+    /// 开麦或转写失败时，语音快记请求键盘焦点。
+    private func stopForSpeechFailure(_ phase: Phase, notice: String) {
+        let useKeyboard = isQuickCapture
+        stop(phase: phase, notice: notice)
+        if useKeyboard { requestKeyboard() }
+    }
+
+    /// 停止收音，最多等待两秒后进入可编辑草稿。
     private func release() {
         guard pressActive else { return }
         pressActive = false
@@ -347,7 +436,10 @@ final class VoiceCaptureState {
         }
     }
 
-    func sceneActive() { appIsActive = true }
+    func sceneActive() {
+        appIsActive = true
+        if draftWriteFailed { persist(draft.text, force: true) }
+    }
 
     /// 系统授权面板可能导致 inactive，仍让权限流程结束，但丢弃开麦意图。
     func sceneInactive(background: Bool) {
@@ -357,7 +449,9 @@ final class VoiceCaptureState {
     }
 
     func interrupted() {
-        if phase == .requestingPermission {
+        if phase == .requestingPermission, isQuickCapture {
+            stop(phase: hasText ? .editing : .idle)
+        } else if phase == .requestingPermission {
             pressActive = false
             accessibilityRecording = false
         } else if [.preparing, .recording, .finalizing].contains(phase) {
@@ -377,6 +471,8 @@ final class VoiceCaptureState {
         switch event {
         case .speechPause:
             transcript.notePause()
+        case .silenceLimit:
+            endQuickCapture()
         case .transcript(let update):
             transcript.update(update)
             if let insertion, !transcript.text.isEmpty {
@@ -389,13 +485,15 @@ final class VoiceCaptureState {
             }
         case .finished:
             let hasResult = !transcript.text.isEmpty
-            if phase == .recording {
+            if phase == .recording, !isQuickCapture {
                 interrupted()
             } else {
                 stop(phase: .editing, notice: hasResult ? nil : "没听清，可以再说一次。", continueQueuedPress: true)
             }
         case .failure:
-            if phase == .recording {
+            if phase == .recording, isQuickCapture {
+                stopForSpeechFailure(.unavailable, notice: "本机中文转写已停止，已切回键盘并保留已有文字。")
+            } else if phase == .recording {
                 interrupted()
             } else {
                 stop(phase: .editing, notice: hasText ? "已保留当前文字，可再校对。" : "没听清，可以再说一次。")
@@ -415,6 +513,7 @@ final class VoiceCaptureState {
         finishTimer?.cancel()
         pressActive = false
         accessibilityRecording = false
+        quickBaseline = nil
         service.cancel()
         insertion = nil
         transcript = SpeechTranscript()

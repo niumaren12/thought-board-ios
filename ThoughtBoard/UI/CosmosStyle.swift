@@ -118,6 +118,7 @@ struct InputDock: View {
 
     @State private var focused = false
     @State private var viewport = DockViewport()
+    @State private var quickStatusHeight: CGFloat = 44
     @State private var editor = DockEditorHandle()
     @ScaledMetric(relativeTo: .body) private var fontSize: CGFloat = 14
     @ScaledMetric(relativeTo: .body) private var lineHeight: CGFloat = 22
@@ -127,7 +128,10 @@ struct InputDock: View {
     private let verticalInset: CGFloat = 34
     private var outerInset: CGFloat { focused ? 0 : 6 }
     // 上限来自父视图提供的实际写作区，录音时与键盘显示时使用相同的边界规则。
-    private var heightLimit: CGFloat { max(singleRowHeight, maximumHeight - 2 * outerInset) }
+    private var heightLimit: CGFloat {
+        let statusSpace = capture.isQuickCapture ? quickStatusHeight + 4 : 0
+        return max(singleRowHeight, maximumHeight - 2 * outerInset - statusSpace)
+    }
     private var editorHeight: CGFloat { min(max(lineHeight, viewport.contentHeight), heightLimit - verticalInset) }
     private var fieldHeight: CGFloat { max(singleRowHeight, editorHeight + verticalInset) }
     private var fillsWritingArea: Bool { fieldHeight >= heightLimit - 0.5 && fieldHeight > singleRowHeight }
@@ -140,14 +144,31 @@ struct InputDock: View {
     private var canSend: Bool { !capture.isCapturing && (viewport.hasText || capture.canSave) }
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 12) {
-            writingSurface
-            InlineVoiceButton(capture: capture, size: microphoneSize, identifier: "capture-voice", onPress: press)
+        VStack(alignment: .leading, spacing: 4) {
+            if capture.isQuickCapture {
+                quickVoiceStatus
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { quickStatusHeight = $0 }
+            }
+            HStack(alignment: .bottom, spacing: 12) {
+                writingSurface
+                if capture.isQuickCapture {
+                    Button("结束", action: capture.endQuickCapture)
+                        .font(CosmosType.font(13, medium: true))
+                        .frame(width: microphoneSize, height: microphoneSize)
+                        .foregroundStyle(Cosmos.surface)
+                        .background(Cosmos.accessibleAccent, in: Circle())
+                        .buttonStyle(.plain)
+                        .disabled(capture.phase == .finalizing)
+                        .accessibilityIdentifier("voice-quick-stop")
+                } else {
+                    InlineVoiceButton(capture: capture, size: microphoneSize, identifier: "capture-voice", onPress: press)
+                }
+            }
         }
         .padding(.horizontal, horizontalInset)
         .padding(.vertical, outerInset)
         .overlay(alignment: .topTrailing) {
-            if let status = capture.inlineStatus {
+            if !capture.isQuickCapture, let status = capture.inlineStatus {
                 Text(status).font(CosmosType.font(12))
                     .foregroundStyle(Cosmos.accessibleInk)
                     .padding(.horizontal, 8).padding(.vertical, 3)
@@ -161,6 +182,33 @@ struct InputDock: View {
         .onChange(of: focused) { _, value in onFocus(value) }
         .onChange(of: coversUpperContent, initial: true) { _, value in onExpanded(value) }
         .onChange(of: viewport.containsCharacters, initial: true) { _, value in onContentsChanged(value) }
+        .task(id: capture.keyboardRequest) {
+            if capture.takeKeyboardRequest() { editor.requestFocus() }
+        }
+    }
+
+    private var quickVoiceStatus: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "waveform").foregroundStyle(Cosmos.accessibleAccent)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(capture.phase == .recording ? "正在听" : (capture.inlineStatus ?? "准备收音…"))
+                    .font(CosmosType.font(13, medium: true))
+                    .accessibilityIdentifier("voice-quick-status")
+                if let notice = capture.notice, capture.phase == .recording {
+                    Text(notice).font(CosmosType.font(12)).foregroundStyle(secondary)
+                }
+            }
+            Spacer(minLength: 4)
+            Button("取消", action: capture.cancelQuickCapture)
+                .font(CosmosType.font(13))
+                .foregroundStyle(Cosmos.accessibleInk)
+                .frame(minWidth: 44, minHeight: 44)
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("voice-quick-cancel")
+        }
+        .padding(.horizontal, 12)
+        .background(Cosmos.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 16))
     }
 
     private var writingSurface: some View {
@@ -241,6 +289,19 @@ private struct DockViewport: Equatable {
 @MainActor
 private final class DockEditorHandle {
     weak var view: DockTextView?
+    private var pendingFocus = false
+
+    /// 快记请求可能早于原生输入框挂到窗口，等挂载后只应用一次。
+    func requestFocus() {
+        pendingFocus = true
+        applyPendingFocus()
+    }
+
+    func applyPendingFocus() {
+        guard pendingFocus, let view, view.window != nil, view.isEditable else { return }
+        pendingFocus = false
+        beginEditing()
+    }
 
     /// 点击输入栏时交给 UIKit 管理焦点和原生选区。
     func beginEditing() {
@@ -264,6 +325,12 @@ private final class DockEditorHandle {
 /// 滚动只改变可见区域，UITextView 始终持有全文。
 private final class DockTextView: UITextView {
     var didLayout: (() -> Void)?
+    var didAttach: (() -> Void)?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { didAttach?() }
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -308,6 +375,9 @@ private struct DockTextEditor: UIViewRepresentable {
         let coordinator = context.coordinator
         view.didLayout = { [weak view, weak coordinator] in
             if let view { coordinator?.layout(view) }
+        }
+        view.didAttach = { [weak handle] in
+            Task { @MainActor in handle?.applyPendingFocus() }
         }
         handle.view = view
         return view

@@ -413,6 +413,154 @@ final class VoiceCaptureTests: XCTestCase {
         XCTAssertEqual(saved?.text, "纯文字")
     }
 
+    /// 系统路由只接受明确约定的键盘与语音入口，并且一次请求只消费一回。
+    func testQuickCaptureRouteRequiresExplicitVoiceMode() throws {
+        func mode(_ input: String) throws -> QuickCaptureMode? {
+            QuickCaptureMode(url: try XCTUnwrap(URL(string: input)))
+        }
+        XCTAssertEqual(try mode("thoughtboard://capture"), .keyboard)
+        XCTAssertEqual(try mode("thoughtboard://capture?mode=voice"), .voice)
+        for url in ["thoughtboard://capture?mode=other", "thoughtboard://capture/voice",
+                    "thoughtboard://capture?mode=voice&mode=keyboard",
+                    "thoughtboard://capture?other=voice", "https://capture?mode=voice"] {
+            XCTAssertNil(try mode(url))
+        }
+        let entry = QuickCaptureEntry()
+        XCTAssertNil(entry.take())
+        entry.submit(.voice)
+        XCTAssertEqual(entry.take(), .voice)
+        XCTAssertNil(entry.take())
+    }
+
+    /// 三秒从最近一次有声采样起算，不把开麦后的等待算成说完。
+    func testQuickCaptureSilenceResetsOnSoundAndDoesNotChangeHoldMode() {
+        var quick = SpeechSilenceDetector(autoStopAfter: VoiceCaptureState.defaultQuickCaptureSilence)
+        XCTAssertNil(quick.sample(voiced: false, at: 10))
+        XCTAssertNil(quick.sample(voiced: true, at: 11))
+        guard case .speechPause? = quick.sample(voiced: false, at: 11.8) else {
+            return XCTFail("短停顿应保留原转写分段")
+        }
+        XCTAssertNil(quick.sample(voiced: false, at: 13.9))
+        XCTAssertNil(quick.sample(voiced: false, at: 14))
+        quick.hasTranscript = true
+        XCTAssertNil(quick.sample(voiced: true, at: 15))
+        guard case .speechPause? = quick.sample(voiced: false, at: 17.9) else {
+            return XCTFail("说话应重新开始计时")
+        }
+        guard case .silenceLimit? = quick.sample(voiced: false, at: 18) else {
+            return XCTFail("连续三秒无声应结束快记")
+        }
+        XCTAssertNil(quick.sample(voiced: false, at: 20))
+
+        var hold = SpeechSilenceDetector(autoStopAfter: nil)
+        XCTAssertNil(hold.sample(voiced: true, at: 19))
+        guard case .speechPause? = hold.sample(voiced: false, at: 20) else {
+            return XCTFail("按住说话应只报告短停顿")
+        }
+        XCTAssertNil(hold.sample(voiced: false, at: 23))
+    }
+
+    /// 语音快记只把转写留在草稿，收到长停顿后正常完成转写。
+    func testQuickCaptureFinishesOnSilenceWithoutSavingIdea() async throws {
+        var writes = 0
+        let (capture, speech, file) = try fixture { _, _, _ in writes += 1 }
+        capture.open()
+        XCTAssertEqual(speech.starts, 0)
+        capture.beginQuickCapture()
+        await waitUntil { capture.phase == .recording }
+        XCTAssertTrue(capture.isQuickCapture)
+        XCTAssertEqual(speech.autoStopAfter, 3)
+        speech.emit(.transcript(.init(text: "先记这一句")))
+        speech.emit(.speechPause)
+        XCTAssertEqual(speech.finishes, 0)
+        speech.emit(.silenceLimit)
+        XCTAssertEqual(capture.phase, .finalizing)
+        XCTAssertEqual(speech.finishes, 1)
+        speech.emit(.finished)
+        XCTAssertFalse(capture.isQuickCapture)
+        XCTAssertEqual(try file.load()?.text, "先记这一句")
+        XCTAssertEqual(writes, 0)
+        XCTAssertTrue(capture.confirmSave())
+        XCTAssertEqual(writes, 1)
+    }
+
+    /// 点结束进入最终转写后仍可取消，原来的语音草稿原样保留。
+    func testQuickCaptureCancelRestoresExistingSpeechDraftAndIgnoresLateCallback() async throws {
+        let (capture, speech, file) = try fixture()
+        let original = VoiceCaptureDraft(id: UUID(), projectID: nil, text: "原有草稿", containsSpeech: true)
+        try file.save(original)
+        capture.beginQuickCapture()
+        await waitUntil { capture.phase == .recording }
+        speech.emit(.transcript(.init(text: "这次要撤掉")))
+        XCTAssertEqual(try file.load()?.text, "原有草稿这次要撤掉")
+        let callback = try XCTUnwrap(speech.sink)
+        capture.endQuickCapture()
+        XCTAssertEqual(capture.phase, .finalizing)
+        capture.cancelQuickCapture()
+        callback(.transcript(.init(text: "取消后迟到的转写")))
+        XCTAssertEqual(capture.draft.text, original.text)
+        XCTAssertEqual(try file.load()?.id, original.id)
+        XCTAssertEqual(try file.load()?.text, original.text)
+        XCTAssertEqual(capture.draft.source, .speech)
+    }
+
+    /// 取消从文字继续的一次录音，保留本来的文字和记录来源。
+    func testQuickCaptureCancelKeepsTypedDraftAndRemovesThisSessionsSpeechFile() async throws {
+        let (capture, speech, file) = try fixture()
+        capture.updateText("已经打过的字")
+        capture.beginQuickCapture()
+        await waitUntil { capture.phase == .recording }
+        speech.emit(.transcript(.init(text: "不该保留")))
+        capture.cancelQuickCapture()
+        XCTAssertEqual(capture.draft.text, "已经打过的字")
+        XCTAssertEqual(capture.draft.source, .typed)
+        XCTAssertNil(try file.load())
+    }
+
+    /// 来电和切到后台共用停止路径，重建状态仍能读回转写且不会续录。
+    func testInterruptedQuickCaptureRestoresFromSameDraftFile() async throws {
+        for background in [false, true] {
+            let (capture, speech, file) = try fixture()
+            capture.beginQuickCapture()
+            await waitUntil { capture.phase == .recording }
+            speech.emit(.transcript(.init(text: "被打断之前的文字")))
+            let callback = try XCTUnwrap(speech.sink)
+            if background { capture.sceneInactive(background: true) }
+            else { capture.interrupted() }
+            callback(.transcript(.init(text: "迟到的回调")))
+            capture.sceneActive()
+            XCTAssertFalse(capture.isQuickCapture)
+            XCTAssertEqual(speech.starts, 1)
+            let reopened = VoiceCaptureState(projectID: nil, service: speech, file: file)
+            reopened.open()
+            XCTAssertEqual(reopened.draft.text, "被打断之前的文字")
+            XCTAssertEqual(reopened.draft.id, capture.draft.id)
+        }
+    }
+
+    /// 快捷语音第一次只提示授权；主动授权后仍等下一次明确开麦。
+    func testQuickCaptureNeverPromptsOnEntryAndFallsBackWhenChineseIsUnavailable() async throws {
+        let (capture, speech, _) = try fixture()
+        capture.updateText("已有文字")
+        speech.needsPermission = true
+        capture.beginQuickCapture()
+        XCTAssertTrue(capture.takeKeyboardRequest())
+        XCTAssertFalse(capture.takeKeyboardRequest())
+        XCTAssertEqual(speech.accessRequests, 0)
+        XCTAssertEqual(speech.starts, 0)
+
+        await capture.authorizeQuickCapture()
+        XCTAssertEqual(speech.accessRequests, 1)
+        XCTAssertEqual(speech.starts, 0)
+        speech.needsPermission = false
+        speech.startError = .unavailable
+        capture.beginQuickCapture()
+        await waitUntil { capture.phase == .unavailable }
+        XCTAssertTrue(capture.takeKeyboardRequest())
+        XCTAssertEqual(capture.draft.text, "已有文字")
+        XCTAssertTrue(capture.notice?.contains("本机中文转写") == true)
+    }
+
     /// 草稿和录音服务都在进程内隔离，测试无需麦克风及系统权限。
     private func fixture(projectID: UUID? = nil, timeout: Duration = .seconds(2),
                          write: @escaping (String, UUID, UUID?) throws -> Void = { _, _, _ in })
@@ -443,9 +591,13 @@ private final class FakeSpeechCapture: SpeechCaptureService {
     var pendingAccess: CheckedContinuation<SpeechCaptureAccess, Never>?
     var starts = 0
     var finishes = 0
+    var accessRequests = 0
+    var autoStopAfter: TimeInterval?
+    var startError: SpeechCaptureError?
     var sink: (@MainActor @Sendable (SpeechCaptureEvent) -> Void)?
 
     func requestAccess() async -> SpeechCaptureAccess {
+        accessRequests += 1
         guard delaysAccess else { return .granted }
         return await withCheckedContinuation { pendingAccess = $0 }
     }
@@ -455,8 +607,10 @@ private final class FakeSpeechCapture: SpeechCaptureService {
         pendingAccess = nil
     }
 
-    func start(receive: @escaping @MainActor @Sendable (SpeechCaptureEvent) -> Void) throws {
+    func start(autoStopAfter: TimeInterval?, receive: @escaping @MainActor @Sendable (SpeechCaptureEvent) -> Void) throws {
         starts += 1
+        self.autoStopAfter = autoStopAfter
+        if let startError { throw startError }
         sink = receive
     }
 

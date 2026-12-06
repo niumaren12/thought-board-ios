@@ -1,6 +1,101 @@
 import XCTest
 
 final class ThoughtBoardUITests: XCTestCase {
+
+    /// 普通打开停在首页，明确语音深链才开麦。结束留下草稿，取消只撤回第二次语音。
+    func testQuickVoiceEntryCanFinishAndCancelWithoutSaving() throws {
+        continueAfterFailure = false
+        let app = launchList(voice: true)
+        let voiceURL = try XCTUnwrap(URL(string: "thoughtboard://capture?mode=voice"))
+        let listening = app.staticTexts["voice-quick-status"]
+        let input = app.textViews["idea-input"]
+        XCTAssertTrue(app.buttons["capture-voice"].waitForExistence(timeout: 5))
+        XCTAssertFalse(listening.exists)
+
+        app.open(voiceURL)
+        XCTAssertTrue(listening.waitForExistence(timeout: 5))
+        XCTAssertEqual(listening.label, "正在听")
+        XCTAssertTrue(waitForQuickText("今天去超市回来买杯咖啡", in: input))
+        XCTAssertFalse(app.buttons["save-text"].isEnabled)
+        capture("P2-语音快记录音中", in: app)
+        app.buttons["voice-quick-stop"].tap()
+        XCTAssertTrue(app.buttons["save-text"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertEqual(homeIdeas(app).count, 0)
+
+        app.open(voiceURL)
+        XCTAssertTrue(listening.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForQuickText("今天去超市回来买杯咖啡今天去超市回来买杯咖啡", in: input))
+        app.buttons["voice-quick-cancel"].tap()
+        XCTAssertTrue(waitForQuickText("今天去超市回来买杯咖啡", in: input))
+        XCTAssertEqual(homeIdeas(app).count, 0)
+    }
+
+    /// 模拟后台中断并重开 App，仍从原首页草稿恢复，且不会自动续录。
+    func testQuickVoiceBackgroundRestoresSameDraftWithoutResuming() throws {
+        continueAfterFailure = false
+        let app = launchList(voice: true)
+        let voiceURL = try XCTUnwrap(URL(string: "thoughtboard://capture?mode=voice"))
+        let input = app.textViews["idea-input"]
+        app.open(voiceURL)
+        XCTAssertTrue(app.staticTexts["voice-quick-status"].waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForQuickText("今天去超市回来买杯咖啡", in: input))
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(app.buttons["capture-voice"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["voice-quick-status"].exists)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(waitForQuickText("今天去超市回来买杯咖啡", in: input))
+        XCTAssertFalse(app.staticTexts["voice-quick-status"].exists)
+        XCTAssertEqual(homeIdeas(app).count, 0)
+    }
+
+    /// XCTest 打开深链会冷启动，使用已落盘的语音草稿检查回退仍能保留文字。
+    func testQuickVoiceSetupAndUnavailablePreserveKeyboardText() throws {
+        continueAfterFailure = false
+        let app = launchList(voice: true)
+        let keyboardURL = try XCTUnwrap(URL(string: "thoughtboard://capture"))
+        let voiceURL = try XCTUnwrap(URL(string: "thoughtboard://capture?mode=voice"))
+        let input = app.textViews["idea-input"]
+        let status = app.staticTexts["voice-status"]
+        let existing = "今天去超市回来买杯咖啡"
+
+        app.open(voiceURL)
+        XCTAssertTrue(waitForQuickText(existing, in: input))
+        app.buttons["voice-quick-stop"].tap()
+        XCTAssertTrue(app.buttons["save-text"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_VOICE"] = "setup-unavailable"
+        app.open(keyboardURL)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["voice-quick-status"].exists)
+
+        app.open(voiceURL)
+        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        XCTAssertTrue(status.label.contains("启用语音快记"))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(input.value as? String, existing)
+
+        openHomeDrawer(app)
+        app.buttons["menu-authorize-voice"].tap()
+        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        XCTAssertTrue(status.label.contains("已授权"))
+        // 下一个进程模拟系统已经记住授权，但设备端中文识别不可用。
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_VOICE"] = "unavailable"
+        app.open(voiceURL)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        XCTAssertTrue(status.label.contains("本机中文转写"))
+        XCTAssertEqual(input.value as? String, existing)
+        capture("P2-中文转写不可用回到键盘", in: app)
+        input.typeText("!")
+        XCTAssertTrue(waitForQuickText(existing + "!", in: input))
+    }
+
+    private func waitForQuickText(_ text: String, in input: XCUIElement) -> Bool {
+        let matches = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in input.value as? String == text }, object: nil)
+        return XCTWaiter.wait(for: [matches], timeout: 5) == .completed
+    }
+
     /// 核对首页空态、卡片样式、两侧轻字动作和末卡避让。
     func testHomeListScreensAndSingleSwipe() {
         continueAfterFailure = false

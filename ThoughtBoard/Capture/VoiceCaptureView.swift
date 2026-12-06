@@ -5,8 +5,13 @@ import SwiftUI
 func makeSpeechCaptureService() -> any SpeechCaptureService {
     #if DEBUG && targetEnvironment(simulator)
     let environment = ProcessInfo.processInfo.environment
-    if environment["THOUGHT_BOARD_UI_TEST_STORE"] != nil, environment["THOUGHT_BOARD_UI_TEST_VOICE"] == "1" {
-        return UITestSpeechCapture()
+    if environment["THOUGHT_BOARD_UI_TEST_STORE"] != nil {
+        switch environment["THOUGHT_BOARD_UI_TEST_VOICE"] {
+        case "1": return UITestSpeechCapture()
+        case "setup-unavailable": return UITestSpeechCapture(needsPermission: true, unavailable: true)
+        case "unavailable": return UITestSpeechCapture(unavailable: true)
+        default: break
+        }
     }
     #endif
     return OnDeviceSpeechCapture()
