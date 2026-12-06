@@ -1,4 +1,26 @@
-# 本轮进度 · 2026-12-06
+# 本轮进度 · 快速记录 P1 / P2
+
+- [x] P1 通过已确认的测试门槛，提交至独立分支 `codex/quick-capture-p1`。Mac 与 iPhone 模拟器编译通过。
+- [ ] P1 真机覆盖安装待用户验证。在 Xcode 用原团队为 ThoughtBoard 启用 `group.app.local.c53a19.thoughtboard`，备份旧库和草稿，保留签名回滚包，覆盖后核对旧念头。
+- [ ] P2 保留后台文字 Intent，增加明确触发、打开 App 后自动录音的语音 Intent。`thoughtboard://capture?mode=voice` 为语音入口，`thoughtboard://capture` 为键盘入口。准备权限引导、设备端中文不可用时回退键盘，并在真机记录冷启动到录音耗时。
+- [ ] P3 前单独排查「麦克风移到键盘上方」类用例持续失败。对照模拟器键盘设置和真机布局，确认是模拟器键盘行为还是真实布局缺陷。
+
+## iPhone 界面回归基线
+
+设备统一为隔离 iPhone 15 模拟器（iOS 27.2，Xcode 27.2）。原始 5 项与原版 `e31f466` 在对应条件下复现的附加失败已经用户确认。后续回归失败名单不得出现已知基线之外的新用例，核心测试必须全部通过。
+
+| 运行 | Device Hub | 硬件键盘 | 通过 | 失败用例 |
+| --- | --- | --- | --- | --- |
+| e31f466 首轮全量 | 无界面 | 切换前，首轮未单独回读。之后首次打开 Device Hub 时为开 | 31/36 | `testChineseCompositionAndEmojiOnProjectDock`<br>`testIdeaEditorKeepsOperationsAtMaximumHeight`<br>`testLongDraftFillsWritingAreaAndFollowsNewInput`<br>`testPastingLongDraftIntoProjectKeepsAllText`<br>`testUnassignedLongDraftFillsAndScrolls` |
+| e31f466 指定 5 项复测 | 打开 | 关，菜单已回读 | 1/5 | `testChineseCompositionAndEmojiOnProjectDock`<br>`testIdeaEditorKeepsOperationsAtMaximumHeight`<br>`testLongDraftFillsWritingAreaAndFollowsNewInput`<br>`testPastingLongDraftIntoProjectKeepsAllText` |
+| P1 全量 | 打开 | 关 | 31/36 | `testDeltaCopyWithLargeTextAndLongProjectName`<br>`testDeltaHomeMenuAndNewProject`<br>`testLongDraftFillsWritingAreaAndFollowsNewInput`<br>`testProjectInputWrapsWithinKeyboardDock`<br>`testUnassignedLongDraftFillsAndScrolls` |
+| e31f466 新增失败对照 | 打开 | 关 | 2/5 | `testDeltaCopyWithLargeTextAndLongProjectName`<br>`testDeltaHomeMenuAndNewProject`<br>`testProjectInputWrapsWithinKeyboardDock` |
+| P1 全量复跑 | 无界面 | 关，沿用最后一次回读设置 | 28/36 | `testChineseCompositionAndEmojiOnProjectDock`<br>`testDeltaHomeMenuAndNewProject`<br>`testEditingVoiceReplacesSelectedWordAndDoneCommits`<br>`testHoldVoiceKeepsDraftUntilExplicitSave`<br>`testIdeaEditorKeepsOperationsAtMaximumHeight`<br>`testLongDraftFillsWritingAreaAndFollowsNewInput`<br>`testPastingLongDraftIntoProjectKeepsAllText`<br>`testUnassignedLongDraftFillsAndScrolls` |
+| e31f466 新增失败对照 | 无界面 | 关，沿用最后一次回读设置 | 0/3 | `testDeltaHomeMenuAndNewProject`<br>`testEditingVoiceReplacesSelectedWordAndDoneCommits`<br>`testHoldVoiceKeepsDraftUntilExplicitSave` |
+
+这套 UI 测试固定使用 `THOUGHT_BOARD_UI_TEST_STORE` 的测试专用数据库路径，未覆盖 P1 的迁移逻辑。迁移的验证依据是新增的 4 项核心测试与待完成的真机覆盖安装验证。P1 核心套件 60/60 通过（原有 56 项与新增 4 项）。
+
+## 前一阶段 · Mac 版与局域网同步
 
 目标：完成小念头 Mac 文字版及同一局域网的 iPhone 双向同步，先用隔离数据验收。
 

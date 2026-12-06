@@ -57,8 +57,14 @@ struct BoardView: View {
         .modifier(VoiceCaptureLifecycle(capture: voice))
         .task { restoreVoice(in: path.last?.projectID) }
         .task(id: scenePhase) {
+            guard scenePhase == .active else { sync?.stopPhoneSync(); return }
+            do {
+                try repository.reload()
+            } catch {
+                show(error.localizedDescription)
+                return
+            }
             guard let sync else { return }
-            guard scenePhase == .active else { sync.stopPhoneSync(); return }
             sync.load()
             while !Task.isCancelled {
                 sync.synchronize()

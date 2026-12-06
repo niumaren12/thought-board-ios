@@ -12,6 +12,8 @@ enum BoardRepositoryError: LocalizedError, Equatable {
     case invalidIdeaState
     case projectChangedBeforeDeletion
     case saveFailed
+    case storeUnavailable
+    case reloadFailed
 
     var errorDescription: String? {
         switch self {
@@ -25,6 +27,8 @@ enum BoardRepositoryError: LocalizedError, Equatable {
         case .projectChangedBeforeDeletion:
             "项目内的念头已变化，请重新确认删除。"
         case .saveFailed: "没能保存，请再试一次。"
+        case .storeUnavailable: "没能打开共享资料库，请重试。"
+        case .reloadFailed: "没能刷新念头，请重试。"
         }
     }
 }
@@ -49,7 +53,7 @@ struct ProjectDeletion {
 @MainActor
 @Observable
 final class BoardRepository {
-    @ObservationIgnored private let context: ModelContext
+    @ObservationIgnored private var context: ModelContext
     @ObservationIgnored private let saveContext: (ModelContext) throws -> Void
     @ObservationIgnored private var latestReorder: [UUID: UUID] = [:]
     private var snapshot: Snapshot
@@ -113,15 +117,35 @@ final class BoardRepository {
         }
     }
 
-    /// 把库文件放在应用自己的目录。打开失败时保留这些文件供后续恢复。
+    /// iPhone 优先使用共享目录，Mac 继续使用原本的本机目录。
     static func storeDirectory() throws -> URL {
+        if let shared = sharedStoreDirectory { return shared }
+        return try legacyStoreDirectory()
+    }
+
+    /// 迁移保留此处的原库，Mac 也继续沿用这个路径。
+    static func legacyStoreDirectory() throws -> URL {
         try FileManager.default
             .url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
             .appendingPathComponent("ThoughtBoard", isDirectory: true)
     }
 
-    /// 打开本机库。测试可以传临时路径或使用内存库。
+    static var storeDirectoryAttributes: [FileAttributeKey: Any] {
+        #if os(iOS)
+        [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+        #else
+        [:]
+        #endif
+    }
+
+    /// 只有主应用的默认 iPhone 入口选择并迁移资料库。
     static func makeContainer(inMemory: Bool = false, storeURL: URL? = nil) throws -> ModelContainer {
+        #if os(iOS)
+        if !inMemory, storeURL == nil {
+            return try makeMigratingContainer(legacyDirectory: legacyStoreDirectory(),
+                                              sharedDirectory: sharedStoreDirectory, defaults: .standard)
+        }
+        #endif
         let schema = Schema([StoredIdea.self, StoredProject.self, StoredBoardSync.self])
         let configuration: ModelConfiguration
         if inMemory {
@@ -130,15 +154,11 @@ final class BoardRepository {
             )
         } else {
             let directory = try storeURL?.deletingLastPathComponent() ?? storeDirectory()
-            var protection: [FileAttributeKey: Any] = [:]
-            #if os(iOS)
-            protection[.protectionKey] = FileProtectionType.completeUntilFirstUserAuthentication
-            #endif
             try FileManager.default.createDirectory(
-                at: directory, withIntermediateDirectories: true, attributes: protection
+                at: directory, withIntermediateDirectories: true, attributes: storeDirectoryAttributes
             )
             configuration = ModelConfiguration(
-                schema: schema, url: storeURL ?? directory.appendingPathComponent("Board.store"),
+                schema: schema, url: storeURL ?? directory.appending(path: storeFilename),
                 cloudKitDatabase: .none
             )
         }
@@ -155,6 +175,19 @@ final class BoardRepository {
         self.context = context
         saveContext = save
         snapshot = try Self.readSnapshot(from: context)
+    }
+
+    /// 回到前台时使用新的上下文，读回其他上下文已提交的记录。
+    func reload() throws {
+        let refreshed = ModelContext(context.container)
+        refreshed.autosaveEnabled = false
+        do {
+            let latest = try Self.readSnapshot(from: refreshed)
+            context = refreshed
+            publish(latest)
+        } catch {
+            throw BoardRepositoryError.reloadFailed
+        }
     }
 
     /// 首页按创建时间。项目内尚未编号的旧记录依创建顺序排在显式顺序之前。
@@ -509,14 +542,18 @@ final class BoardRepository {
         do {
             let nextSnapshot = try Self.readSnapshot(from: context)
             try saveContext(context)
-            if snapshot != nextSnapshot {
-                snapshot = nextSnapshot
-                contentRevision &+= 1
-            }
+            publish(nextSnapshot)
         } catch {
             context.rollback()
             throw BoardRepositoryError.saveFailed
         }
+    }
+
+    /// 快照有实际内容变化时才增加版本。
+    private func publish(_ next: Snapshot) {
+        guard next != snapshot else { return }
+        snapshot = next
+        contentRevision &+= 1
     }
 
     /// 可选查询用于区分重复撤销与真正不存在的记录。

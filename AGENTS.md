@@ -19,6 +19,8 @@ Name XCTest methods `test<Behavior>`. Use isolated sample stores for UI tests. F
 
 For sync changes, check first import, retries after reopening, concurrent edits, and delete-versus-edit. Keep drafts and pairing secrets outside the sync payload. Never replace a live database with files received from the other device.
 
+For iOS store changes, verify WAL migration, original-file retention, fallback before migration, and reload across two containers. Register the App Group in Xcode for the existing iOS team and keep the Mac store path and iPhone draft path independent.
+
 ## 用户强调与禁区
 
 Get approval for a visual preview before implementing appearance changes. Keep speech capture draft-only until explicit send. Preserve existing data and soft-delete behavior when editing or restoring records. Before an approved phone update, back up the database and drafts and retain the signed rollback build.

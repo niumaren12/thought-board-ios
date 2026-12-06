@@ -1,4 +1,5 @@
 CODE_SIGN_STYLE = Automatic
+CODE_SIGN_ENTITLEMENTS[sdk=iphone*] = ThoughtBoard-iOS.entitlements
 PRODUCT_BUNDLE_IDENTIFIER = app.local.c53a19.thoughtboard
 PRODUCT_BUNDLE_IDENTIFIER[sdk=macosx*] = app.local.c53a19.thoughtboard.mac
 PRODUCT_NAME = $(TARGET_NAME)
