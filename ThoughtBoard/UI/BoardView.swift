@@ -4,11 +4,13 @@ import CoreTransferable
 
 struct BoardView: View {
     let repository: BoardRepository
+    var sync: BoardSyncSession? = nil
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.displayScale) private var displayScale
     @State private var path: [BoardDestination] = []
     @State private var route: BoardRoute?
+    @State private var editingIdea: IdeaRecord?
     @State private var showsMenu = false
     @State private var menuDeletionError: String?
     @State private var pendingDeletion: ProjectDeletion?
@@ -41,7 +43,7 @@ struct BoardView: View {
                         if let project = repository.projects.first(where: { $0.id == id }) {
                             ProjectDetail(
                                 project: project, repository: repository, capture: drafts[id],
-                                onEditIdea: { route = .idea($0) }, onEditProject: { route = .project(id) },
+                                onEditIdea: openIdea, onEditProject: { route = .project(id) },
                                 onMoveToUnclassified: moveToUnclassified,
                                 onDeleteProject: { pendingDeletion = repository.deletionRequest(for: id) },
                                 onNotice: { message, undo in show(message, undo: undo) }, notice: notice
@@ -54,6 +56,18 @@ struct BoardView: View {
         }
         .modifier(VoiceCaptureLifecycle(capture: voice))
         .task { restoreVoice(in: path.last?.projectID) }
+        .task(id: scenePhase) {
+            guard let sync else { return }
+            guard scenePhase == .active else { sync.stopPhoneSync(); return }
+            sync.load()
+            while !Task.isCancelled {
+                sync.synchronize()
+                try? await Task.sleep(for: .seconds(4))
+            }
+        }
+        .onChange(of: repository.contentRevision) { _, _ in
+            if scenePhase == .active && sync?.hasPendingChanges == true { sync?.synchronize() }
+        }
         .onChange(of: path) { _, _ in restoreVoice(in: path.last?.projectID) }
         .onChange(of: route?.id) { _, value in
             if value != nil {
@@ -439,7 +453,7 @@ struct BoardView: View {
         ) {
             Button {
                 if homeReveal != nil { homeReveal = nil }
-                else { route = .idea(idea.id) }
+                else { openIdea(idea.id) }
             } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Text(number).font(CosmosType.font(12)).monospacedDigit()
@@ -483,7 +497,7 @@ struct BoardView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("关闭项目菜单")
                 .frame(maxWidth: .infinity, alignment: .trailing)
-                LocalMenuDrawer(repository: repository, deletionError: menuDeletionError, action: handleMenu)
+                LocalMenuDrawer(repository: repository, deletionError: menuDeletionError, sync: sync, action: handleMenu)
                     .frame(width: drawerWidth)
                     .background {
                         Cosmos.surface.ignoresSafeArea(.container, edges: [.top, .bottom, .leading])
@@ -567,8 +581,15 @@ struct BoardView: View {
         case .trash: path.append(.trash)
         case .newProject: route = .project(nil)
         case .about: route = .about
+        case .sync: route = .sync
         case .export: export()
         }
+    }
+
+    /// 固定打开时的快照，远端刷新不能覆盖还在编辑的正文。
+    private func openIdea(_ id: UUID) {
+        editingIdea = repository.ideas.first { $0.id == id && $0.deletedAt == nil }
+        if editingIdea != nil { route = .idea(id) }
     }
 
     @ViewBuilder
@@ -580,10 +601,13 @@ struct BoardView: View {
                 route = nil
             }
         case .idea(let id):
-            if let idea = repository.ideas.first(where: { $0.id == id && $0.deletedAt == nil }),
-               idea.projectID.map({ projectID in repository.projects.contains { $0.id == projectID } }) ?? true {
+            if let idea = editingIdea, idea.id == id {
                 IdeaEditSheet(idea: idea, projects: repository.projects) { text, projectID in
-                    try repository.updateIdea(id, text: text, projectID: projectID)
+                    try repository.saveEditedIdea(idea, text: text, projectID: projectID, host: false)
+                    sync?.refreshStatus()
+                    if sync?.conflicts.isEmpty == false {
+                        show("有同步冲突，请在「局域网同步」选择保留的版本。")
+                    }
                     route = nil
                 } onClose: { route = nil }
             }
@@ -601,6 +625,8 @@ struct BoardView: View {
             }
         case .about:
             AboutSheet { route = nil }
+        case .sync:
+            if let sync { SyncSettingsView(sync: sync) }
         }
     }
 
@@ -779,13 +805,14 @@ private enum BoardDestination: Hashable {
 }
 
 private enum BoardRoute: Identifiable {
-    case classify(UUID), idea(UUID), project(UUID?), about
+    case classify(UUID), idea(UUID), project(UUID?), about, sync
     var id: String {
         switch self {
         case .classify(let id): "classify-\(id)"
         case .idea(let id): "idea-\(id)"
         case .project(let id): "project-\(id?.uuidString ?? "new")"
         case .about: "about"
+        case .sync: "sync"
         }
     }
 }

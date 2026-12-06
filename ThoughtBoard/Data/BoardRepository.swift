@@ -53,6 +53,7 @@ final class BoardRepository {
     @ObservationIgnored private let saveContext: (ModelContext) throws -> Void
     @ObservationIgnored private var latestReorder: [UUID: UUID] = [:]
     private var snapshot: Snapshot
+    private(set) var contentRevision: UInt64 = 0
 
     struct IdeaOrderUndo {
         fileprivate struct Slot: Equatable {
@@ -121,7 +122,7 @@ final class BoardRepository {
 
     /// 打开本机库。测试可以传临时路径或使用内存库。
     static func makeContainer(inMemory: Bool = false, storeURL: URL? = nil) throws -> ModelContainer {
-        let schema = Schema([StoredIdea.self, StoredProject.self])
+        let schema = Schema([StoredIdea.self, StoredProject.self, StoredBoardSync.self])
         let configuration: ModelConfiguration
         if inMemory {
             configuration = ModelConfiguration(
@@ -470,7 +471,7 @@ final class BoardRepository {
         ).encode()
     }
 
-    private struct Snapshot {
+    private struct Snapshot: Equatable {
         let ideas: [IdeaRecord]
         let projects: [ProjectRecord]
     }
@@ -508,7 +509,10 @@ final class BoardRepository {
         do {
             let nextSnapshot = try Self.readSnapshot(from: context)
             try saveContext(context)
-            snapshot = nextSnapshot
+            if snapshot != nextSnapshot {
+                snapshot = nextSnapshot
+                contentRevision &+= 1
+            }
         } catch {
             context.rollback()
             throw BoardRepositoryError.saveFailed
@@ -560,5 +564,193 @@ final class BoardRepository {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw BoardRepositoryError.blankProject }
         return trimmed
+    }
+}
+
+extension BoardRepository {
+    /// 首次连接和重连都从这份已经提交的本机数据出发。
+    var syncSnapshot: BoardSyncSnapshot { BoardSyncSnapshot(ideas: ideas, projects: snapshot.projects) }
+
+    /// 编辑窗口打开时远端仍可提交。原记录变动后保存两份正文供选择。
+    func saveEditedIdea(_ original: IdeaRecord, text: String, projectID: UUID?, host: Bool) throws {
+        try validate(text: text)
+        guard text != original.text || projectID != original.projectID else { return }
+        let current = ideas.first { $0.id == original.id }
+        if let current, current.text == original.text, current.projectID == original.projectID,
+           current.deletedAt == original.deletedAt,
+           current.projectID.map({ id in projects.contains { $0.id == id } }) ?? true {
+            try updateIdea(original.id, text: text, projectID: projectID)
+            return
+        }
+        let incoming = IdeaRecord(id: original.id, text: text, originalText: original.originalText,
+                                  source: original.source, projectID: projectID, deletedAt: nil,
+                                  createdAt: original.createdAt, updatedAt: Date(), sortIndex: original.sortIndex)
+        var journal = try syncJournal(host: host)
+        journal.conflicts.append(BoardSyncConflict(.idea(current: current, incoming: incoming)))
+        try saveSync(journal, host: host)
+    }
+
+    /// 分别读取手机待发送的资料和 Mac 已确认的资料。
+    func syncJournal(host: Bool) throws -> BoardSyncJournal {
+        guard let row = try syncRow(host: host) else { return BoardSyncJournal() }
+        return try JSONDecoder().decode(BoardSyncJournal.self, from: row.payload)
+    }
+
+    /// 在发包前冻结本次内容。程序重开或没有收到回复时，重发同一个标识。
+    func preparePhoneSync() throws -> BoardSyncRequest {
+        var journal = try syncJournal(host: false)
+        if let pending = journal.pending { return pending }
+        let request = BoardSyncRequest(phoneID: journal.installationID, base: journal.base, phone: syncSnapshot)
+        if journal.base != request.phone {
+            journal.pending = request
+            try saveSync(journal, host: false)
+        }
+        return request
+    }
+
+    /// Mac 在一个事务里保存合并结果和回执。只有首次连接才使用空库规则。
+    func acceptPhoneSync(_ request: BoardSyncRequest) throws -> BoardSyncReply {
+        guard request.version == 1 else { throw BoardSyncError.wrongVersion }
+        try request.phone.validate()
+        var journal = try syncJournal(host: true)
+        if let phoneID = journal.pairedPhoneID, phoneID != request.phoneID { throw BoardSyncError.invalidPairing }
+        if let receipt = journal.receipt, receipt.id == request.id { return receipt }
+        let current = syncSnapshot
+        let result: BoardSyncSnapshot
+        if let base = request.base {
+            if base == request.phone {
+                return BoardSyncReply(id: request.id, board: current, conflicts: journal.conflicts)
+            }
+            let merged = try BoardSyncMerge.merge(base: base, incoming: request.phone, current: current)
+            result = merged.board
+            journal.conflicts.append(contentsOf: merged.conflicts)
+        } else {
+            if !current.isEmpty && !request.phone.isEmpty {
+                return BoardSyncReply(id: request.id, board: current, conflicts: journal.conflicts,
+                                      requiresEmptyLibrary: true)
+            }
+            result = current.isEmpty ? request.phone : current
+        }
+        let reply = BoardSyncReply(id: request.id, board: result, conflicts: journal.conflicts)
+        journal.pairedPhoneID = request.phoneID
+        journal.receipt = reply
+        journal.lastSync = Date()
+        try saveSync(journal, host: true, board: result)
+        return reply
+    }
+
+    /// 回复到达时保留发送期间新增的本机修改，并把上次同步游标与资料一起提交。
+    func applyPhoneSync(_ reply: BoardSyncReply, for request: BoardSyncRequest) throws {
+        guard reply.id == request.id, !reply.requiresEmptyLibrary else { throw BoardSyncError.invalidSnapshot }
+        var journal = try syncJournal(host: false)
+        guard journal.pending == nil || journal.pending?.id == request.id else { throw BoardSyncError.invalidSnapshot }
+        let merged = try BoardSyncMerge.merge(base: request.phone, incoming: syncSnapshot, current: reply.board)
+        journal.pending = nil
+        journal.base = reply.board
+        journal.remoteConflictCount = reply.conflicts.count
+        journal.conflicts.append(contentsOf: merged.conflicts)
+        journal.lastSync = Date()
+        try saveSync(journal, host: false, board: merged.board)
+    }
+
+    /// 解除配对时清除发送游标和回执，保留本机资料与未处理的冲突。
+    func forgetSyncPeer(host: Bool) throws {
+        var journal = try syncJournal(host: host)
+        journal.base = nil
+        journal.pending = nil
+        journal.receipt = nil
+        journal.remoteConflictCount = 0
+        journal.pairedPhoneID = nil
+        journal.lastSync = nil
+        try saveSync(journal, host: host)
+    }
+
+    /// 按确认后的版本保存或另存。发现期间有新编辑时保留冲突供重新选择。
+    func resolveSyncConflict(_ id: UUID, host: Bool, choice: BoardSyncConflict.Resolution) throws {
+        var journal = try syncJournal(host: host)
+        guard let conflict = journal.conflicts.first(where: { $0.id == id }) else { return }
+        var ideas = snapshot.ideas
+        var projects = snapshot.projects
+        if choice != .keepCurrent {
+            switch conflict.versions {
+            case .idea(let current, let incoming):
+                guard let incoming else { throw BoardSyncError.outdatedConflict }
+                let exists = ideas.first { $0.id == incoming.id }
+                if choice == .useIncoming && exists != current { throw BoardSyncError.outdatedConflict }
+                let project = incoming.projectID.flatMap { target in self.projects.contains { $0.id == target } ? target : nil }
+                let newID = choice == .keepBoth ? UUID() : incoming.id
+                if choice == .useIncoming { ideas.removeAll { $0.id == incoming.id } }
+                ideas.append(IdeaRecord(id: newID, text: incoming.text, originalText: incoming.originalText,
+                                        source: incoming.source, projectID: project, deletedAt: nil,
+                                        createdAt: choice == .keepBoth ? Date() : incoming.createdAt, updatedAt: Date(),
+                                        sortIndex: choice == .useIncoming && project == incoming.projectID
+                                            ? incoming.sortIndex : project.map(nextSortIndex)))
+            case .project(let current, let incoming):
+                guard choice == .useIncoming, let incoming,
+                      projects.first(where: { $0.id == incoming.id }) == current else {
+                    throw BoardSyncError.outdatedConflict
+                }
+                projects.removeAll { $0.id == incoming.id }
+                projects.append(incoming)
+            }
+        }
+        journal.conflicts.removeAll { $0.id == id }
+        try saveSync(journal, host: host, board: BoardSyncSnapshot(ideas: ideas, projects: projects))
+    }
+
+    private func syncRow(host: Bool) throws -> StoredBoardSync? {
+        let key = host ? "host" : "phone"
+        var descriptor = FetchDescriptor<StoredBoardSync>(predicate: #Predicate { $0.id == key })
+        descriptor.fetchLimit = 1
+        return try context.fetch(descriptor).first
+    }
+
+    /// 应用快照只更新变化的记录，不用传入的库文件替换正在使用的数据库。
+    private func saveSync(_ journal: BoardSyncJournal, host: Bool, board: BoardSyncSnapshot? = nil) throws {
+        let payload = try JSONEncoder().encode(journal)
+        let row = try syncRow(host: host)
+        var oldIdeas: [UUID: StoredIdea] = [:]
+        var oldProjects: [UUID: StoredProject] = [:]
+        if let board {
+            try board.validate()
+            oldIdeas = Dictionary(uniqueKeysWithValues: try context.fetch(FetchDescriptor<StoredIdea>()).map { ($0.id, $0) })
+            oldProjects = Dictionary(uniqueKeysWithValues: try context.fetch(FetchDescriptor<StoredProject>()).map { ($0.id, $0) })
+        }
+        try commit {
+            if let board {
+                for project in board.projects {
+                    let existing = oldProjects.removeValue(forKey: project.id)
+                    if existing?.record == project { continue }
+                    let row = existing ?? StoredProject(name: project.name, colorToken: project.colorToken,
+                                                        now: project.createdAt, id: project.id)
+                    row.name = project.name
+                    row.colorToken = project.colorToken
+                    row.createdAt = project.createdAt
+                    row.updatedAt = project.updatedAt
+                    row.pinnedAt = project.pinnedAt
+                    row.deletedAt = project.deletedAt
+                    if existing == nil { context.insert(row) }
+                }
+                for idea in board.ideas {
+                    if let row = oldIdeas.removeValue(forKey: idea.id) {
+                        if row.record == idea { continue }
+                        row.text = idea.text
+                        row.originalText = idea.originalText
+                        row.sourceRaw = idea.source.rawValue
+                        row.projectID = idea.projectID
+                        row.deletedAt = idea.deletedAt
+                        row.createdAt = idea.createdAt
+                        row.updatedAt = idea.updatedAt
+                        row.sortIndex = idea.sortIndex
+                    } else {
+                        context.insert(StoredIdea(idea))
+                    }
+                }
+                for orphan in oldIdeas.values { context.delete(orphan) }
+                for removed in oldProjects.values { context.delete(removed) }
+            }
+            if let row { row.payload = payload }
+            else { context.insert(StoredBoardSync(id: host ? "host" : "phone", payload: payload)) }
+        }
     }
 }

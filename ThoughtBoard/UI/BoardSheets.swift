@@ -513,12 +513,13 @@ struct ProjectEditSheet: View {
 }
 
 enum LocalMenuAction {
-    case close, openProject(UUID), deleteProject(UUID), newProject, trash, export, about
+    case close, openProject(UUID), deleteProject(UUID), newProject, trash, export, about, sync
 }
 
 struct LocalMenuDrawer: View {
     let repository: BoardRepository
     let deletionError: String?
+    var sync: BoardSyncSession? = nil
     let action: (LocalMenuAction) -> Void
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var reveal: ProjectSwipeReveal?
@@ -534,7 +535,7 @@ struct LocalMenuDrawer: View {
                     RoundControl(icon: "xmark", label: "关闭") { action(.close) }
                         .accessibilityIdentifier("menu-close")
                 }
-                Text("只在这台 iPhone，慢慢收集。")
+                Text(sync?.paired == true ? "在这台 iPhone 和 Mac 上接着写。" : "只在这台 iPhone，慢慢收集。")
                     .font(CosmosType.font(13)).foregroundStyle(secondary)
             }
             .contentShape(Rectangle())
@@ -569,6 +570,11 @@ struct LocalMenuDrawer: View {
                 Divider().overlay(Cosmos.line)
                 Text("本机设置").font(CosmosType.font(12)).foregroundStyle(secondary)
                     .padding(.top, 8)
+                if let sync {
+                    menuRow(sync.hasPendingChanges ? "局域网同步 · 待同步" : "局域网同步",
+                            count: !sync.conflicts.isEmpty || sync.remoteConflictCount > 0
+                                ? sync.conflicts.count + sync.remoteConflictCount : nil) { action(.sync) }
+                }
                 menuRow("本机数据导出") { action(.export) }
                 menuRow("关于") { action(.about) }
             }

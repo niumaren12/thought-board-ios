@@ -228,11 +228,18 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
+				EXCLUDED_SOURCE_FILE_NAMES = "";
+				"EXCLUDED_SOURCE_FILE_NAMES[sdk=iphone*]" = MacBoardUITests.swift;
+				"EXCLUDED_SOURCE_FILE_NAMES[sdk=macosx*]" = ThoughtBoardUITests.swift;
 				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				PRODUCT_BUNDLE_IDENTIFIER = app.local.c53a19.thoughtboard.uitests;
+				"PRODUCT_BUNDLE_IDENTIFIER[sdk=macosx*]" = app.local.c53a19.thoughtboard.mac.uitests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
 				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = 1;
+				"TARGETED_DEVICE_FAMILY[sdk=iphone*]" = 1;
 				TEST_TARGET_NAME = ThoughtBoard;
 			};
 			name = Debug;
@@ -241,11 +248,18 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
+				EXCLUDED_SOURCE_FILE_NAMES = "";
+				"EXCLUDED_SOURCE_FILE_NAMES[sdk=iphone*]" = MacBoardUITests.swift;
+				"EXCLUDED_SOURCE_FILE_NAMES[sdk=macosx*]" = ThoughtBoardUITests.swift;
 				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				PRODUCT_BUNDLE_IDENTIFIER = app.local.c53a19.thoughtboard.uitests;
+				"PRODUCT_BUNDLE_IDENTIFIER[sdk=macosx*]" = app.local.c53a19.thoughtboard.mac.uitests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
 				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = 1;
+				"TARGETED_DEVICE_FAMILY[sdk=iphone*]" = 1;
 				TEST_TARGET_NAME = ThoughtBoard;
 			};
 			name = Release;

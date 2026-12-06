@@ -4,17 +4,20 @@ Project requirements and acceptance records live in `~/Documents/Knowledge/01-Pr
 
 ## Project Structure and Swift Style
 
-`ThoughtBoard/UI/` contains SwiftUI screens, `Data/` contains SwiftData records and repository operations, and `Capture/` contains speech capture and draft handling. App assets and fonts live in `ThoughtBoard/Resources/`. Use four-space indentation, `UpperCamelCase` for types, and `lowerCamelCase` for members. Reuse the app’s existing styles and repository methods.
+`ThoughtBoard/UI/` contains the iPhone SwiftUI screens, `Mac/` contains the native Mac window, and `Platform/` contains the shared sync settings. `Data/` owns SwiftData records, repository operations, and LAN sync, while `Capture/` owns speech and drafts. Use four-space indentation, `UpperCamelCase` for types, and `lowerCamelCase` for members. Reuse the app’s existing styles and repository methods.
 
 ## Build, Run, and Test
 
-Use Xcode 27.1 or later. The deployment target is iOS 17. Open `ThoughtBoard.xcodeproj`, select the `ThoughtBoard` scheme and an iPhone simulator, then press `⌘R` to build and run.
+Use Xcode 27.1 or later. Open `ThoughtBoard.xcodeproj`, select the `ThoughtBoard` scheme and either My Mac (macOS 14+) or an iPhone simulator (iOS 17+), then press `⌘R`.
 
 - `swift test` runs the XCTest core suite in `ThoughtBoardTests/`.
+- `THOUGHT_BOARD_TEST_LAN=1 swift test` includes the Bonjour/TLS round trip and needs local network access. Tests use isolated stores.
 - `xcrun simctl list devices available` lists simulator IDs.
 - `xcodebuild -project ThoughtBoard.xcodeproj -scheme ThoughtBoard -destination 'id=<SIMULATOR_UDID>' CODE_SIGNING_ALLOWED=NO test` runs the UI suite in `ThoughtBoardUITests/`. Replace the placeholder with an available simulator ID.
 
 Name XCTest methods `test<Behavior>`. Use isolated sample stores for UI tests. For persistence changes, check reopening and save-failure rollback. For gesture changes, exercise the actual gesture and neighboring interactions that could conflict.
+
+For sync changes, check first import, retries after reopening, concurrent edits, and delete-versus-edit. Keep drafts and pairing secrets outside the sync payload. Never replace a live database with files received from the other device.
 
 ## 用户强调与禁区
 

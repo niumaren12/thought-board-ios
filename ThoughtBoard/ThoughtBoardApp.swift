@@ -4,6 +4,7 @@ import SwiftData
 @main
 struct ThoughtBoardApp: App {
     @State private var repository: BoardRepository?
+    @State private var syncSession: BoardSyncSession?
     @State private var failed = false
 
     init() { CosmosType.registerFonts() }
@@ -12,7 +13,7 @@ struct ThoughtBoardApp: App {
         WindowGroup {
             Group {
                 if let repository {
-                    BoardView(repository: repository)
+                    BoardView(repository: repository, sync: syncSession)
                 } else if failed {
                     ContentUnavailableView {
                         Label("没能打开本机数据", systemImage: "tray")
@@ -84,6 +85,7 @@ struct ThoughtBoardApp: App {
                 && ProcessInfo.processInfo.environment["THOUGHT_BOARD_UI_TEST_BATCH_SAVE_FAILURE"] == "1"
             #endif
             repository = opened
+            if Self.testDirectory == nil { syncSession = BoardSyncSession(repository: opened, host: false) }
             failed = false
         } catch {
             failed = true
