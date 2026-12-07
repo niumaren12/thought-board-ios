@@ -6,6 +6,14 @@ iPhone 原生单机念头记录。首页固定显示排在前四位的项目，�
 - SwiftData 保存正文、项目归属和软删除状态。Apple Speech 只使用设备端中文转写。
 - 首页固定项目、展开和置顶见 [首页项目展开](docs/home-fixed-projects-20261128.md)。拖拽归类和编辑页取消归类见 [首页方向 B](docs/home-direction-b-20261128.md)。旧库迁移和上次真机更新见 [未归类首页](docs/unassigned-home-20261128.md)。
 
+## 从 iPhone 系统入口语音快记
+
+- 有操作按钮（Action Button）的机型，可在「设置 → 操作按钮 → 快捷指令 → 选取快捷指令」直接绑定「语音记一个念头」。[Apple 操作按钮说明](https://support.apple.com/guide/shortcuts/run-shortcuts-with-the-action-button-apdfea15680b/ios)
+- 安装包含快记扩展的构建后，可在 iOS 17 及以上添加锁屏小组件，在 iOS 18 及以上添加控制中心控件。点击入口时，手机需要先解锁，进入小念头后才会开始收音。
+- 第一次使用前，在小念头左上角的菜单里点「启用语音快记」，授权麦克风和语音识别。录音结束会留下可编辑草稿，点发送才保存念头。
+
+开发者可按 [Xcode 扩展接入与验收](docs/quick-capture-p3-xcode.md) 配置系统入口。
+
 ## 安装到自己的 iPhone
 
 1. 在 Xcode 的 `Settings → Apple Accounts` 添加 Apple 账户。

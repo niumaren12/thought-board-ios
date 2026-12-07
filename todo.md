@@ -1,4 +1,4 @@
-# 本轮进度 · 快速记录 P1 / P2
+# 本轮进度 · 快速记录 P1–P3
 
 - [x] P1 通过已确认的测试门槛，提交至独立分支 `codex/quick-capture-p1`。Mac 与 iPhone 模拟器编译通过。
 - [ ] P1 真机覆盖安装待用户验证。在 Xcode 用原团队为 ThoughtBoard 启用 `group.app.local.c53a19.thoughtboard`，备份旧库和草稿，保留签名回滚包，覆盖后核对旧念头。
@@ -8,6 +8,13 @@
 - [x] P2 最终核心 71/71，含 Bonjour/TLS；Mac 编译通过。iPhone 15 无界面、硬件键盘沿用关闭设置，全量 34/39；新增 3 项全部通过，5 项失败与 P2 开工基线一致。回退用例在冷启动后保留落盘草稿，并在额外复测中确认输入框可以继续打字。核心用例覆盖运行中已键入文字。
 - [ ] P2 按 [真机检查清单](docs/quick-capture-p2-device-checklist.md) 验证实际收音、快捷指令执行、停顿与噪音、权限、中断恢复、冷启动耗时及 Siri 中文识别。
 - [ ] P3 前单独排查「麦克风移到键盘上方」类用例持续失败。对照模拟器键盘设置和真机布局，确认是模拟器键盘行为还是真实布局缺陷。
+
+- [x] P3 独立分支基于 P2 提交 d34f60c。已确认验收真机为 iPhone 15 Pro Max（iOS 27.2.1），锁屏小组件、控制中心和操作按钮均受设备与系统支持。
+- [x] P3 核心基线 71/71，含 Bonjour/TLS。界面对照采用相同父提交的 P2 完整结果 34/39，只有已登记的 5 项失败。
+- [x] P3 提交前已恢复隔离 iPhone 15 的测试包安装并补跑完整界面回归，30/39 通过。9 项失败均已列入已批准的回归基线，0 项超出基线，3 项语音快记用例全过。
+- [x] P3 控件 Intent 已独立声明，只有 AppIntents 依赖，主 App 接入现有语音流程。iPhone 模拟器和 Mac 已构建，共享文件以 iOS 17 为最低目标独立通过扩展模式编译。iPhone 元数据确认控件入口从 iOS 18 起可用，要求本机解锁，原有两条快捷指令登记保持一致。核心复测 71/71。
+- [x] P3 两种单色锁屏小组件与控制中心控件的界面源码已接入，三处的辅助功能标签均为「语音快记」。扩展源码通过 iPhone SDK 检查和 iOS 17.0 最低目标的模拟器编译链接。
+- [ ] P3 Widget Extension Target、App Group 和签名在 Xcode 人工配置，核对系统安装、两种锁屏小组件、控制中心与 VoiceOver。安装真机须单独批准。
 
 ## iPhone 界面回归基线
 
@@ -21,6 +28,7 @@
 | e31f466 新增失败对照 | 打开 | 关 | 2/5 | `testDeltaCopyWithLargeTextAndLongProjectName`<br>`testDeltaHomeMenuAndNewProject`<br>`testProjectInputWrapsWithinKeyboardDock` |
 | P1 全量复跑 | 无界面 | 关，沿用最后一次回读设置 | 28/36 | `testChineseCompositionAndEmojiOnProjectDock`<br>`testDeltaHomeMenuAndNewProject`<br>`testEditingVoiceReplacesSelectedWordAndDoneCommits`<br>`testHoldVoiceKeepsDraftUntilExplicitSave`<br>`testIdeaEditorKeepsOperationsAtMaximumHeight`<br>`testLongDraftFillsWritingAreaAndFollowsNewInput`<br>`testPastingLongDraftIntoProjectKeepsAllText`<br>`testUnassignedLongDraftFillsAndScrolls` |
 | e31f466 新增失败对照 | 无界面 | 关，沿用最后一次回读设置 | 0/3 | `testDeltaHomeMenuAndNewProject`<br>`testEditingVoiceReplacesSelectedWordAndDoneCommits`<br>`testHoldVoiceKeepsDraftUntilExplicitSave` |
+| P3 提交前全量 | 无界面 | 沿用关闭配置，本轮未在菜单回读 | 30/39 | `testChineseCompositionAndEmojiOnProjectDock`<br>`testDeltaCopyWithLargeTextAndLongProjectName`<br>`testDeltaHomeMenuAndNewProject`<br>`testEditingVoiceReplacesSelectedWordAndDoneCommits`<br>`testHoldVoiceKeepsDraftUntilExplicitSave`<br>`testIdeaEditorKeepsOperationsAtMaximumHeight`<br>`testLongDraftFillsWritingAreaAndFollowsNewInput`<br>`testPastingLongDraftIntoProjectKeepsAllText`<br>`testUnassignedLongDraftFillsAndScrolls` |
 
 这套 UI 测试固定使用 `THOUGHT_BOARD_UI_TEST_STORE` 的测试专用数据库路径，未覆盖 P1 的迁移逻辑。迁移的验证依据是新增的 4 项核心测试与待完成的真机覆盖安装验证。P1 核心套件 60/60 通过（原有 56 项与新增 4 项）。
 
