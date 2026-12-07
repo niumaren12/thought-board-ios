@@ -1,8 +1,10 @@
 import AVFoundation
 import Foundation
-import OSLog
 import Speech
 import UIKit
+#if DEBUG
+import OSLog
+#endif
 
 @MainActor
 final class OnDeviceSpeechCapture: SpeechCaptureService {
@@ -13,7 +15,9 @@ final class OnDeviceSpeechCapture: SpeechCaptureService {
     private var captureID = UUID()
     private var ownsSession = false
     private var previousHapticsSetting: Bool?
+    #if DEBUG
     private let logger = Logger(subsystem: "app.local.c53a19.thoughtboard", category: "VoiceCapture")
+    #endif
 
     var needsPermission: Bool {
         let speech = SFSpeechRecognizer.authorizationStatus()
@@ -113,7 +117,9 @@ final class OnDeviceSpeechCapture: SpeechCaptureService {
             engine.prepare()
             try engine.start()
             if autoStopAfter != nil {
+                #if DEBUG
                 logger.notice("语音快记已开始收音")
+                #endif
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
             }
         } catch {

@@ -113,15 +113,17 @@ final class VoiceCaptureState {
     private(set) var dictatedCaret: Int?
     private(set) var keyboardRequest: UUID?
 
-    /// 语音快记首段转写后的连续静音时长。
-    nonisolated static let defaultQuickCaptureSilence: TimeInterval = 3
-    /// 开麦后还没有转写时的提示时间。
-    nonisolated static let defaultNoTranscriptNoticeDelay: Duration = .seconds(8)
-    /// 语音快记一直未检测到有声采样且没有转写时的停麦时间。
-    nonisolated static let defaultNoSpeechTimeout: Duration = .seconds(15)
+    enum QuickCaptureTiming {
+        /// 首段非空转写后允许的连续静音时长，之后的有声采样会重置计时。
+        static let pauseAfterTranscript: TimeInterval = 3
+        /// 从开麦到仍无转写时显示提示的时长。
+        static let noTranscriptNoticeDelay: Duration = .seconds(8)
+        /// 从开麦起始终无声且无转写时，自动停麦的时长。
+        static let noSpeechTimeout: Duration = .seconds(15)
+    }
 
     private static let noTranscriptNotice = "没听清，可以再说一次。"
-    private static let retainedTranscriptNotice = "转写已结束，文字已保留，可再次语音快记。"
+    private static let retainedTranscriptNotice = "草稿已保留，可再次开麦。"
 
     var isQuickCapture: Bool { quickBaseline != nil }
 
@@ -151,9 +153,9 @@ final class VoiceCaptureState {
     init(projectID: UUID?, service: any SpeechCaptureService,
          file: VoiceCaptureDraftFile? = VoiceCaptureDraftFile(), initialText: String = "",
          finalizationTimeout: Duration = .seconds(2),
-         quickCaptureSilence: TimeInterval = VoiceCaptureState.defaultQuickCaptureSilence,
-         noTranscriptNoticeDelay: Duration = VoiceCaptureState.defaultNoTranscriptNoticeDelay,
-         noSpeechTimeout: Duration = VoiceCaptureState.defaultNoSpeechTimeout,
+         quickCaptureSilence: TimeInterval = VoiceCaptureState.QuickCaptureTiming.pauseAfterTranscript,
+         noTranscriptNoticeDelay: Duration = VoiceCaptureState.QuickCaptureTiming.noTranscriptNoticeDelay,
+         noSpeechTimeout: Duration = VoiceCaptureState.QuickCaptureTiming.noSpeechTimeout,
          isAlreadySaved: @escaping (UUID) -> Bool = { _ in false },
          recoverDraft: (() throws -> Void)? = nil,
          write: ((VoiceCaptureDraft) throws -> Void)? = nil) {
@@ -521,8 +523,11 @@ final class VoiceCaptureState {
             let hasResult = !transcript.text.isEmpty
             if phase == .recording {
                 if isQuickCapture {
-                    stop(phase: hasText ? .editing : .idle,
-                         notice: hasResult ? Self.retainedTranscriptNotice : Self.noTranscriptNotice)
+                    if hasResult {
+                        stopWithQuickCaptureDraft()
+                    } else {
+                        stop(phase: hasText ? .editing : .idle, notice: Self.noTranscriptNotice)
+                    }
                 } else {
                     interrupted()
                 }
@@ -534,7 +539,7 @@ final class VoiceCaptureState {
                 if transcript.text.isEmpty {
                     stopForSpeechFailure(.unavailable, notice: "本机中文转写已停止，已切回键盘并保留已有文字。")
                 } else {
-                    stopForSpeechFailure(.editing, notice: Self.retainedTranscriptNotice)
+                    stopWithQuickCaptureDraft(useKeyboard: true)
                 }
             } else if phase == .recording {
                 interrupted()
@@ -542,6 +547,13 @@ final class VoiceCaptureState {
                 stop(phase: .editing, notice: hasText ? "已保留当前文字，可再校对。" : "没听清，可以再说一次。")
             }
         }
+    }
+
+    /// 停麦后沿用草稿重试结果，写入失败时让界面说明文字暂时留在本页。
+    private func stopWithQuickCaptureDraft(useKeyboard: Bool = false) {
+        stop(phase: .editing)
+        if !draftWriteFailed { notice = Self.retainedTranscriptNotice }
+        if useKeyboard { requestKeyboard() }
     }
 
     /// 先作废当前回调，再释放资源和保留已收到的文字。

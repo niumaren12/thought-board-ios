@@ -434,7 +434,7 @@ final class VoiceCaptureTests: XCTestCase {
 
     /// 收到转写后的有声采样会重置三秒计时，按住说话只报告短停顿。
     func testQuickCaptureSilenceResetsOnSoundAndDoesNotChangeHoldMode() {
-        var quick = SpeechSilenceDetector(autoStopAfter: VoiceCaptureState.defaultQuickCaptureSilence)
+        var quick = SpeechSilenceDetector(autoStopAfter: VoiceCaptureState.QuickCaptureTiming.pauseAfterTranscript)
         XCTAssertNil(quick.sample(voiced: false, at: 10))
         XCTAssertNil(quick.sample(voiced: true, at: 11))
         guard case .speechPause? = quick.sample(voiced: false, at: 11.8) else {
@@ -540,7 +540,7 @@ final class VoiceCaptureTests: XCTestCase {
             XCTAssertFalse(capture.isQuickCapture)
             XCTAssertNil(speech.sink)
             XCTAssertEqual(speech.starts, 1)
-            XCTAssertEqual(capture.notice, "转写已结束，文字已保留，可再次语音快记。")
+            XCTAssertEqual(capture.notice, "草稿已保留，可再次开麦。")
             XCTAssertEqual(try file.load()?.text, "已有草稿补充最后几个字")
             XCTAssertEqual(writes, 0)
         }
@@ -568,6 +568,35 @@ final class VoiceCaptureTests: XCTestCase {
         XCTAssertEqual(writes, 0)
         XCTAssertTrue(capture.confirmSave())
         XCTAssertEqual(writes, 1)
+    }
+
+    func testSystemEndingKeepsVisibleDraftWhenDiskWriteFails() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let draftURL = folder.appending(path: "draft.json")
+        let file = VoiceCaptureDraftFile(url: draftURL)
+        let speech = FakeSpeechCapture()
+        let capture = VoiceCaptureState(projectID: nil, service: speech, file: file)
+        capture.updateText("原来的内容")
+        capture.beginQuickCapture()
+        await waitUntil { capture.phase == .recording }
+        try FileManager.default.createDirectory(at: draftURL, withIntermediateDirectories: true)
+
+        speech.emit(.transcript(.init(text: "本次补充")))
+        speech.emit(.finished)
+
+        XCTAssertEqual(capture.phase, .editing)
+        XCTAssertTrue(capture.draftWriteFailed)
+        XCTAssertNil(capture.notice)
+        XCTAssertEqual(capture.draft.text, "原来的内容本次补充")
+        XCTAssertEqual(speech.starts, 1)
+        XCTAssertNil(speech.sink)
+
+        try FileManager.default.removeItem(at: draftURL)
+        capture.sceneActive()
+        XCTAssertFalse(capture.draftWriteFailed)
+        XCTAssertEqual(try file.load()?.text, "原来的内容本次补充")
+        XCTAssertEqual(speech.starts, 1)
     }
 
     /// 点结束进入最终转写后仍可取消，原来的语音草稿原样保留。
@@ -649,8 +678,8 @@ final class VoiceCaptureTests: XCTestCase {
 
     /// 草稿和录音服务都在进程内隔离，测试无需麦克风及系统权限。
     private func fixture(projectID: UUID? = nil, timeout: Duration = .seconds(2),
-                         noticeDelay: Duration = VoiceCaptureState.defaultNoTranscriptNoticeDelay,
-                         noSpeechTimeout: Duration = VoiceCaptureState.defaultNoSpeechTimeout,
+                         noticeDelay: Duration = VoiceCaptureState.QuickCaptureTiming.noTranscriptNoticeDelay,
+                         noSpeechTimeout: Duration = VoiceCaptureState.QuickCaptureTiming.noSpeechTimeout,
                          write: @escaping (String, UUID, UUID?) throws -> Void = { _, _, _ in })
         throws -> (VoiceCaptureState, FakeSpeechCapture, VoiceCaptureDraftFile) {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
