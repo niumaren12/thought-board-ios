@@ -21,6 +21,8 @@ final class OnDeviceSpeechCapture: SpeechCaptureService {
             || (speech == .authorized && AVAudioApplication.shared.recordPermission == .undetermined)
     }
 
+    var hasDetectedSpeech: Bool { input?.hasDetectedSpeech ?? false }
+
     /// 由按住录音或明确的预授权操作请求系统权限。
     func requestAccess() async -> SpeechCaptureAccess {
         var speechStatus = SFSpeechRecognizer.authorizationStatus()
@@ -172,7 +174,13 @@ private final class SpeechAudioInput: @unchecked Sendable {
     func noteTranscript() {
         lock.lock()
         defer { lock.unlock() }
-        silence.hasTranscript = true
+        silence.noteTranscript(at: ProcessInfo.processInfo.systemUptime)
+    }
+
+    var hasDetectedSpeech: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return silence.hasDetectedSpeech
     }
 
     /// 保留原来的声音能量采样，只将采样结果交给停顿检测。

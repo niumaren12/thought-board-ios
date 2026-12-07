@@ -124,16 +124,23 @@ struct SpeechTranscript {
     }
 }
 
-/// 从最后一次检测到声音开始计时，短停顿用于标点，长停顿仅用于语音快记。
+/// 短停顿用于转写分段，语音快记的长停顿从首段转写或之后最近一次有声采样计时。
 struct SpeechSilenceDetector {
     let autoStopAfter: TimeInterval?
     private var lastSpeechTime: TimeInterval?
+    private var firstTranscriptTime: TimeInterval?
     private var reportedShortPause = false
-    var hasTranscript = false
     private var reportedSilenceLimit = false
+
+    var hasDetectedSpeech: Bool { lastSpeechTime != nil }
 
     init(autoStopAfter: TimeInterval?) {
         self.autoStopAfter = autoStopAfter
+    }
+
+    /// 后续转写可能是识别器校正同一句，不重新开始计时。
+    mutating func noteTranscript(at time: TimeInterval) {
+        if firstTranscriptTime == nil { firstTranscriptTime = time }
     }
 
     mutating func sample(voiced: Bool, at time: TimeInterval) -> SpeechCaptureEvent? {
@@ -143,13 +150,14 @@ struct SpeechSilenceDetector {
             reportedSilenceLimit = false
             return nil
         }
-        guard let lastSpeechTime else { return nil }
-        let silence = time - lastSpeechTime
-        if hasTranscript, let autoStopAfter, silence >= autoStopAfter, !reportedSilenceLimit {
-            reportedSilenceLimit = true
-            return .silenceLimit
+        if let firstTranscriptTime, let autoStopAfter, !reportedSilenceLimit {
+            let silenceStart = max(firstTranscriptTime, lastSpeechTime ?? firstTranscriptTime)
+            if time - silenceStart >= autoStopAfter {
+                reportedSilenceLimit = true
+                return .silenceLimit
+            }
         }
-        if silence >= 0.75, !reportedShortPause {
+        if let lastSpeechTime, time - lastSpeechTime >= 0.75, !reportedShortPause {
             reportedShortPause = true
             return .speechPause
         }

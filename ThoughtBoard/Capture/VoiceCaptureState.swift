@@ -24,6 +24,7 @@ enum VoicePressEvent {
 @MainActor
 protocol SpeechCaptureService: AnyObject {
     var needsPermission: Bool { get }
+    var hasDetectedSpeech: Bool { get }
     func requestAccess() async -> SpeechCaptureAccess
     func start(autoStopAfter: TimeInterval?, receive: @escaping @MainActor @Sendable (SpeechCaptureEvent) -> Void) throws
     func finishInput()
@@ -112,8 +113,16 @@ final class VoiceCaptureState {
     private(set) var dictatedCaret: Int?
     private(set) var keyboardRequest: UUID?
 
-    /// 语音快记的连续静音时长，后续设置可在创建状态时传入。
+    /// 语音快记首段转写后的连续静音时长。
     nonisolated static let defaultQuickCaptureSilence: TimeInterval = 3
+    /// 开麦后还没有转写时的提示时间。
+    nonisolated static let defaultNoTranscriptNoticeDelay: Duration = .seconds(8)
+    /// 语音快记一直未检测到有声采样且没有转写时的停麦时间。
+    nonisolated static let defaultNoSpeechTimeout: Duration = .seconds(15)
+
+    private static let noTranscriptNotice = "没听清，可以再说一次。"
+    private static let retainedTranscriptNotice = "转写已结束，文字已保留，可再次语音快记。"
+
     var isQuickCapture: Bool { quickBaseline != nil }
 
     @ObservationIgnored private let projectID: UUID?
@@ -124,6 +133,8 @@ final class VoiceCaptureState {
     @ObservationIgnored private let isAlreadySaved: (UUID) -> Bool
     @ObservationIgnored private let finalizationTimeout: Duration
     @ObservationIgnored private let quickCaptureSilence: TimeInterval
+    @ObservationIgnored private let noTranscriptNoticeDelay: Duration
+    @ObservationIgnored private let noSpeechTimeout: Duration
     @ObservationIgnored private var authorizingQuickCapture = false
     private var quickBaseline: VoiceCaptureDraft?
     @ObservationIgnored private var recognitionID = UUID()
@@ -141,6 +152,8 @@ final class VoiceCaptureState {
          file: VoiceCaptureDraftFile? = VoiceCaptureDraftFile(), initialText: String = "",
          finalizationTimeout: Duration = .seconds(2),
          quickCaptureSilence: TimeInterval = VoiceCaptureState.defaultQuickCaptureSilence,
+         noTranscriptNoticeDelay: Duration = VoiceCaptureState.defaultNoTranscriptNoticeDelay,
+         noSpeechTimeout: Duration = VoiceCaptureState.defaultNoSpeechTimeout,
          isAlreadySaved: @escaping (UUID) -> Bool = { _ in false },
          recoverDraft: (() throws -> Void)? = nil,
          write: ((VoiceCaptureDraft) throws -> Void)? = nil) {
@@ -151,6 +164,8 @@ final class VoiceCaptureState {
         self.recoverDraft = recoverDraft
         self.finalizationTimeout = finalizationTimeout
         self.quickCaptureSilence = quickCaptureSilence
+        self.noTranscriptNoticeDelay = noTranscriptNoticeDelay
+        self.noSpeechTimeout = noSpeechTimeout
         self.isAlreadySaved = isAlreadySaved
         self.draft = VoiceCaptureDraft(id: UUID(), projectID: projectID, text: initialText)
     }
@@ -349,12 +364,7 @@ final class VoiceCaptureState {
                     self?.receive(event, id: id)
                 }
                 guard recognitionID == id, phase == .recording else { return }
-                silenceTimer = Task { [weak self] in
-                    try? await Task.sleep(for: .seconds(8))
-                    guard !Task.isCancelled, let self, self.recognitionID == id,
-                          self.phase == .recording, self.transcript.text.isEmpty else { return }
-                    self.notice = "没听清，可以再说一次。"
-                }
+                startSilenceTimer(for: id)
             } catch SpeechCaptureError.unavailable {
                 let message = isQuickCapture ? "这台设备暂不能使用本机中文转写，已切回键盘。"
                     : "这台设备暂不能本机转写，可先输入文字。"
@@ -363,6 +373,30 @@ final class VoiceCaptureState {
                 stopForSpeechFailure(.unavailable, notice: "暂时无法用麦克风，刚才的文字还在。")
             }
         }
+    }
+
+    /// 从开麦起计时，先提示，再把始终无声且无转写的快记收回原草稿。
+    private func startSilenceTimer(for id: UUID) {
+        let clock = ContinuousClock()
+        let startedAt = clock.now
+        let noticeAt = startedAt + noTranscriptNoticeDelay
+        let stopAt = startedAt + noSpeechTimeout
+        let quickCapture = isQuickCapture
+        silenceTimer = Task { [weak self] in
+            try? await clock.sleep(until: noticeAt)
+            guard !Task.isCancelled, self?.isAwaitingTranscript(id: id) == true else { return }
+            self?.notice = Self.noTranscriptNotice
+
+            guard quickCapture else { return }
+            try? await clock.sleep(until: stopAt)
+            guard !Task.isCancelled, let self, self.isAwaitingTranscript(id: id),
+                  !self.service.hasDetectedSpeech else { return }
+            self.stop(phase: self.hasText ? .editing : .idle, notice: Self.noTranscriptNotice)
+        }
+    }
+
+    private func isAwaitingTranscript(id: UUID) -> Bool {
+        recognitionID == id && phase == .recording && transcript.text.isEmpty
     }
 
     /// 开麦或转写失败时，语音快记请求键盘焦点。
@@ -485,14 +519,23 @@ final class VoiceCaptureState {
             }
         case .finished:
             let hasResult = !transcript.text.isEmpty
-            if phase == .recording, !isQuickCapture {
-                interrupted()
+            if phase == .recording {
+                if isQuickCapture {
+                    stop(phase: hasText ? .editing : .idle,
+                         notice: hasResult ? Self.retainedTranscriptNotice : Self.noTranscriptNotice)
+                } else {
+                    interrupted()
+                }
             } else {
-                stop(phase: .editing, notice: hasResult ? nil : "没听清，可以再说一次。", continueQueuedPress: true)
+                stop(phase: .editing, notice: hasResult ? nil : Self.noTranscriptNotice, continueQueuedPress: true)
             }
         case .failure:
             if phase == .recording, isQuickCapture {
-                stopForSpeechFailure(.unavailable, notice: "本机中文转写已停止，已切回键盘并保留已有文字。")
+                if transcript.text.isEmpty {
+                    stopForSpeechFailure(.unavailable, notice: "本机中文转写已停止，已切回键盘并保留已有文字。")
+                } else {
+                    stopForSpeechFailure(.editing, notice: Self.retainedTranscriptNotice)
+                }
             } else if phase == .recording {
                 interrupted()
             } else {
