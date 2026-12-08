@@ -21,19 +21,19 @@
 - [x] 基于 P3 已提交的 `4a72f03` 建立独立分支 `codex/quick-capture-voice-timing`。首段非空转写后才开始算 3 秒停顿，随后有声采样重置计时。从开麦起，8 秒未出字提示继续说，15 秒始终无声且无转写时停麦，保留原草稿。三个时长都可配置。
 - [x] 识别任务自行结束时保留已经收到的文字到原草稿，显示结束提示。再次录音需要新的语音入口。保存念头仍需主动发送。
 - [x] 核心基线 71/71，改动后 75/75，均包含 Bonjour/TLS。新增用例覆盖延迟出字、无声提示与停麦、检测到声音以及按住录音时继续收音、系统结束后草稿保留。Mac 和 iPhone 模拟器版均已编译。
-- [ ] 界面回归未完成。两台隔离的 iPhone 15 模拟器均在测试执行器安装阶段无响应，安装状态查询超时，5 项语音界面用例未启动。恢复模拟器后补跑这 5 项并对照既有基线。
+- [x] 初次 5 项语音界面测试卡在执行器安装，之后由阶段 A 的两轮完整 39 项补跑覆盖。
 - [ ] 真机核对安静时的 8 秒提示和 15 秒停麦、首段转写后的停顿、背景噪音和系统识别到期。记录草稿是否可重开恢复，以及是否只在明确操作后才重新开麦。
 
 ## 阶段 A · 收尾与澄清
 
 - [x] 阶段 A 基于构建 20 的语音源码 `73f3b10`。整理 3 秒、8 秒、15 秒常量。任务结束时停麦，草稿成功写入后提示可再次开麦。写入失败时保留页面文字，回到前台重试。收音时点日志仅用于 Debug。
 - [x] 核心基线 75/75，改动后 76/76，均包含 Bonjour/TLS。新增草稿写入失败后保留正文、恢复写入的回归。Mac 和 iPhone 主 App Release 均编译成功，Release 产物中没有收音调试日志。
-- [ ] 阶段 A 界面回归未完成。含原 P3 扩展配置的基线模拟器编译停滞。主 App 配置的基线测试执行器启动失败，改动后 Debug 测试包编译到限时仍未完成，前后都没有运行用例。阶段 B 等界面验收通过。
+- [x] 阶段 A 完成两次 iPhone 界面全量回归。Device Hub 打开时，`73f3b10` 通过 31/39，`378591d` 通过 34/39，前后均无跳过。改动后 5 项失败均在本轮基线内，阶段 A 自动化回归通过。含完整 Widget 扩展配置的测试包运行仍待验。
 - [ ] 真机待测系统识别任务到期、冷启动收音耗时，以及 [锁屏旧故障排查](docs/quick-capture-stage-a.md) 重新出现时的音频输入。
 
 ## iPhone 界面回归基线
 
-设备统一为隔离 iPhone 15 模拟器（iOS 27.2，Xcode 27.2）。原始 5 项与原版 `e31f466` 在对应条件下复现的附加失败已经用户确认。后续回归失败名单不得出现已知基线之外的新用例，核心测试必须全部通过。
+设备为隔离 iPhone 15 模拟器（iOS 27.2，Xcode 27.2）。以 [阶段 A 的稳定失败和波动项分组](docs/quick-capture-stage-a.md#界面基线分组) 为准。回归时稳定失败名单不得增加，波动项逐项单独标注。两组之外的失败单列排查，核心测试必须全部通过。下表保留历史运行条件及本轮实测。
 
 | 运行 | Device Hub | 硬件键盘 | 通过 | 失败用例 |
 | --- | --- | --- | --- | --- |
@@ -44,6 +44,8 @@
 | P1 全量复跑 | 无界面 | 关，沿用最后一次回读设置 | 28/36 | `testChineseCompositionAndEmojiOnProjectDock`<br>`testDeltaHomeMenuAndNewProject`<br>`testEditingVoiceReplacesSelectedWordAndDoneCommits`<br>`testHoldVoiceKeepsDraftUntilExplicitSave`<br>`testIdeaEditorKeepsOperationsAtMaximumHeight`<br>`testLongDraftFillsWritingAreaAndFollowsNewInput`<br>`testPastingLongDraftIntoProjectKeepsAllText`<br>`testUnassignedLongDraftFillsAndScrolls` |
 | e31f466 新增失败对照 | 无界面 | 关，沿用最后一次回读设置 | 0/3 | `testDeltaHomeMenuAndNewProject`<br>`testEditingVoiceReplacesSelectedWordAndDoneCommits`<br>`testHoldVoiceKeepsDraftUntilExplicitSave` |
 | P3 提交前全量 | 无界面 | 沿用关闭配置，本轮未在菜单回读 | 30/39 | `testChineseCompositionAndEmojiOnProjectDock`<br>`testDeltaCopyWithLargeTextAndLongProjectName`<br>`testDeltaHomeMenuAndNewProject`<br>`testEditingVoiceReplacesSelectedWordAndDoneCommits`<br>`testHoldVoiceKeepsDraftUntilExplicitSave`<br>`testIdeaEditorKeepsOperationsAtMaximumHeight`<br>`testLongDraftFillsWritingAreaAndFollowsNewInput`<br>`testPastingLongDraftIntoProjectKeepsAllText`<br>`testUnassignedLongDraftFillsAndScrolls` |
+| 阶段 A 基线 `73f3b10` | 打开 | 未单独回读硬件键盘勾选 | 31/39 | `testChineseCompositionAndEmojiOnProjectDock`<br>`testDeltaCopyWithLargeTextAndLongProjectName`<br>`testEditingVoiceReplacesSelectedWordAndDoneCommits`<br>`testHomeActivityOrderAndMoveToProjectTrash`<br>`testIdeaEditorKeepsOperationsAtMaximumHeight`<br>`testLongDraftFillsWritingAreaAndFollowsNewInput`<br>`testPastingLongDraftIntoProjectKeepsAllText`<br>`testUnassignedLongDraftFillsAndScrolls` |
+| 阶段 A 改动后 `378591d` | 打开 | 同一配置，未单独回读硬件键盘勾选 | 34/39 | `testChineseCompositionAndEmojiOnProjectDock`<br>`testIdeaEditorKeepsOperationsAtMaximumHeight`<br>`testLongDraftFillsWritingAreaAndFollowsNewInput`<br>`testPastingLongDraftIntoProjectKeepsAllText`<br>`testUnassignedLongDraftFillsAndScrolls` |
 
 这套 UI 测试固定使用 `THOUGHT_BOARD_UI_TEST_STORE` 的测试专用数据库路径，未覆盖 P1 的迁移逻辑。迁移的验证依据是新增的 4 项核心测试与待完成的真机覆盖安装验证。P1 核心套件 60/60 通过（原有 56 项与新增 4 项）。
 

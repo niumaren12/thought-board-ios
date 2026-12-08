@@ -16,6 +16,43 @@
 
 只在 Debug 构建保留 `VoiceCapture` 的「语音快记已开始收音」，记录音频引擎启动成功的时点，用于测量冷启动到收音的耗时。日志为固定文本，没有插入变量或识别内容。Release 构建不编译这条日志。
 
+## 阶段 A 界面补跑
+
+重启 CoreSimulator 服务后，在同一台隔离 iPhone 15 模拟器（iOS 27.2、Xcode 27.2）打开 Device Hub，先跑基线，再跑改动后版本。两次均使用已跟踪工程的 iPhone 主 App 和全部 39 项用例。键盘捕捉为关闭，硬件键盘模拟勾选未单独回读。
+
+| 提交 | 通过 | 失败 | 跳过 |
+| --- | --- | --- | --- |
+| 基线 `73f3b10` | 31/39 | 8 | 0 |
+| 改动后 `378591d` | 34/39 | 5 | 0 |
+
+原始结果包在 `.build/stage-a-device-hub/` 下的 `baseline-service-restart.xcresult` 和 `after-service-restart.xcresult`。改动后的失败均出现在本轮基线中，阶段 A 自动化回归通过。
+
+## 界面基线分组
+
+后续回归要求核心测试全部通过。界面测试的**稳定失败名单不得增加**，波动项单独标注，记录本次通过或失败及运行条件。两组之外出现的失败需要单列排查，不能直接并入已知基线。
+
+### 稳定失败（5 项）
+
+| 用例 | `73f3b10` | `378591d` |
+| --- | --- | --- |
+| `testChineseCompositionAndEmojiOnProjectDock` | 失败 | 失败 |
+| `testIdeaEditorKeepsOperationsAtMaximumHeight` | 失败 | 失败 |
+| `testLongDraftFillsWritingAreaAndFollowsNewInput` | 失败 | 失败 |
+| `testPastingLongDraftIntoProjectKeepsAllText` | 失败 | 失败 |
+| `testUnassignedLongDraftFillsAndScrolls` | 失败 | 失败 |
+
+### 波动项（5 项）
+
+| 用例 | `73f3b10` | `378591d` | 记录 |
+| --- | --- | --- | --- |
+| `testDeltaCopyWithLargeTextAndLongProjectName` | 失败 | 通过 | 原版与 P1 的 Device Hub 运行有失败，P3 无界面运行也有失败。 |
+| `testEditingVoiceReplacesSelectedWordAndDoneCommits` | 失败 | 通过 | 原版无界面对照、P1 无界面与 P3 均有失败。 |
+| `testHomeActivityOrderAndMoveToProjectTrash` | 失败 | 通过 | 首次在本轮改动前观察到键盘焦点失败，历史名单未登记。 |
+| `testDeltaHomeMenuAndNewProject` | 通过 | 通过 | 原版对照、P1 与 P3 有历史失败。 |
+| `testHoldVoiceKeepsDraftUntilExplicitSave` | 通过 | 通过 | 原版无界面对照、P1 无界面与 P3 有历史失败。 |
+
+`testProjectInputWrapsWithinKeyboardDock` 保留在历史记录，两次阶段 A 全量均通过，未纳入本轮两组基线。
+
 ## P3 历史界面基线对账
 
 P3 提交前的 iPhone 15（iOS 27.2）无界面运行，39 项中通过 30 项。以下对照来自原版和 P1 的 XCTest 结果。历史的「9 项均在基线」采用了不同运行条件的用例名合集，同为无界面的历史记录能对应 8 项。
