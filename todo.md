@@ -47,6 +47,8 @@
 
 [构建 17–20 真机验收历史](docs/quick-capture-device-history.md) 已从 P3 本地清单归档。
 
+- [x] 主 App 和 Widget 共用 `Version.xcconfig`。iPhone 模拟器及 iPhone SDK Release 均内嵌扩展，主 App 和 Widget 的版本同为 `0.2.0 (2)`，无版本不一致警告。
+
 ## iPhone 界面回归基线
 
 设备为隔离 iPhone 15 模拟器（iOS 27.2，Xcode 27.2）。以 [阶段 A 的稳定失败和波动项分组](docs/quick-capture-stage-a.md#界面基线分组) 为准。回归时稳定失败名单不得增加，波动项逐项单独标注。两组之外的失败单列排查，核心测试必须全部通过。下表保留历史运行条件及本轮实测。

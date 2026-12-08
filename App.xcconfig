@@ -3,8 +3,7 @@ CODE_SIGN_ENTITLEMENTS[sdk=iphone*] = ThoughtBoard-iOS.entitlements
 PRODUCT_BUNDLE_IDENTIFIER = app.local.c53a19.thoughtboard
 PRODUCT_BUNDLE_IDENTIFIER[sdk=macosx*] = app.local.c53a19.thoughtboard.mac
 PRODUCT_NAME = $(TARGET_NAME)
-MARKETING_VERSION = 0.2.0
-CURRENT_PROJECT_VERSION = 2
+#include "Version.xcconfig"
 SWIFT_VERSION = 5.0
 TARGETED_DEVICE_FAMILY[sdk=iphone*] = 1
 SUPPORTED_PLATFORMS = iphoneos iphonesimulator macosx

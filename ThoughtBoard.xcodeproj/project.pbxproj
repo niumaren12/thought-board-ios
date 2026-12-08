@@ -49,6 +49,7 @@
 		0410665630C6FE5C002AFA21 /* SwiftUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SwiftUI.framework; path = System/Library/Frameworks/SwiftUI.framework; sourceTree = SDKROOT; };
 		100000000000000000000005 /* ThoughtBoard.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = ThoughtBoard.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		100000000000000000000030 /* App.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = App.xcconfig; sourceTree = SOURCE_ROOT; };
+		100000000000000000000032 /* Version.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Version.xcconfig; sourceTree = SOURCE_ROOT; };
 		100000000000000000000042 /* ThoughtBoardUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = ThoughtBoardUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -117,6 +118,7 @@
 				100000000000000000000003 /* ThoughtBoard */,
 				100000000000000000000041 /* ThoughtBoardUITests */,
 				100000000000000000000030 /* App.xcconfig */,
+				100000000000000000000032 /* Version.xcconfig */,
 				0410665830C6FE5C002AFA21 /* ThoughtBoardWidgets */,
 				0410665330C6FE5C002AFA21 /* Frameworks */,
 				100000000000000000000004 /* Products */,
@@ -303,6 +305,7 @@
 /* Begin XCBuildConfiguration section */
 		0410666430C6FE5E002AFA21 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 100000000000000000000032 /* Version.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
@@ -337,7 +340,6 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = X93K83RULW;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
@@ -366,7 +368,6 @@
 					"@executable_path/../../Frameworks",
 				);
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
-				MARKETING_VERSION = 0.2.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = app.local.c53a19.thoughtboard.widgets;
@@ -383,6 +384,7 @@
 		};
 		0410666530C6FE5E002AFA21 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 100000000000000000000032 /* Version.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
@@ -417,7 +419,6 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = X93K83RULW;
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -441,7 +442,6 @@
 					"@executable_path/../../Frameworks",
 				);
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
-				MARKETING_VERSION = 0.2.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = app.local.c53a19.thoughtboard.widgets;
