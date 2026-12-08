@@ -25,8 +25,6 @@ final class OnDeviceSpeechCapture: SpeechCaptureService {
             || (speech == .authorized && AVAudioApplication.shared.recordPermission == .undetermined)
     }
 
-    var hasDetectedSpeech: Bool { input?.hasDetectedSpeech ?? false }
-
     /// 由按住录音或明确的预授权操作请求系统权限。
     func requestAccess() async -> SpeechCaptureAccess {
         var speechStatus = SFSpeechRecognizer.authorizationStatus()
@@ -98,6 +96,7 @@ final class OnDeviceSpeechCapture: SpeechCaptureService {
                 }
                 let final = result?.isFinal ?? false
                 let failed = error != nil
+                let timedOut = (error as? SFSpeechError)?.code == .timeout
                 Task { @MainActor in
                     guard let self, self.captureID == captureID else { return }
                     if let update {
@@ -106,10 +105,11 @@ final class OnDeviceSpeechCapture: SpeechCaptureService {
                         }
                         receive(.transcript(update))
                     }
-                    if final, !failed, let update,
-                       !update.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    if timedOut {
+                        receive(.timedOut)
+                    } else if final, !failed {
                         receive(.finished)
-                    } else if final || failed {
+                    } else if failed {
                         receive(.failure)
                     }
                 }
@@ -128,8 +128,8 @@ final class OnDeviceSpeechCapture: SpeechCaptureService {
         }
     }
 
-    /// 停麦后保留当前识别任务，等待最后的文字。
-    func finishInput() {
+    /// 移除输入后保留识别任务。自动停麦的触感避开权限恢复和录音会话关闭之间。
+    func finishInput(automaticStop: Bool) {
         if let engine {
             engine.inputNode.removeTap(onBus: 0)
             engine.stop()
@@ -137,6 +137,8 @@ final class OnDeviceSpeechCapture: SpeechCaptureService {
             input?.finish()
             input = nil
         }
+        let feedbackWhileAllowed = automaticStop && ownsSession && session.allowHapticsAndSystemSoundsDuringRecording
+        if feedbackWhileAllowed { UIImpactFeedbackGenerator(style: .soft).impactOccurred() }
         if let previousHapticsSetting {
             try? session.setAllowHapticsAndSystemSoundsDuringRecording(previousHapticsSetting)
             self.previousHapticsSetting = nil
@@ -145,12 +147,13 @@ final class OnDeviceSpeechCapture: SpeechCaptureService {
             try? session.setActive(false, options: .notifyOthersOnDeactivation)
             ownsSession = false
         }
+        if automaticStop && !feedbackWhileAllowed { UIImpactFeedbackGenerator(style: .soft).impactOccurred() }
     }
 
     /// 完整结束一次按压，并使已排队的旧回调失效。
     func cancel() {
         captureID = UUID()
-        finishInput()
+        finishInput(automaticStop: false)
         task?.cancel()
         task = nil
     }
@@ -181,12 +184,6 @@ private final class SpeechAudioInput: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         silence.noteTranscript(at: ProcessInfo.processInfo.systemUptime)
-    }
-
-    var hasDetectedSpeech: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return silence.hasDetectedSpeech
     }
 
     /// 保留原来的声音能量采样，只将采样结果交给停顿检测。

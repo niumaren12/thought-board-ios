@@ -171,7 +171,6 @@ struct ThoughtBoardApp: App {
 @MainActor
 final class UITestSpeechCapture: SpeechCaptureService {
     private(set) var needsPermission: Bool
-    private(set) var hasDetectedSpeech = false
     private let unavailable: Bool
     private var receive: (@MainActor @Sendable (SpeechCaptureEvent) -> Void)?
     private var samples: Task<Void, Never>?
@@ -193,7 +192,6 @@ final class UITestSpeechCapture: SpeechCaptureService {
         samples = Task {
             try? await Task.sleep(for: .milliseconds(80))
             guard !Task.isCancelled else { return }
-            hasDetectedSpeech = true
             receive(.transcript(.init(text: "今天去超市")))
             try? await Task.sleep(for: .milliseconds(160))
             guard !Task.isCancelled else { return }
@@ -202,7 +200,7 @@ final class UITestSpeechCapture: SpeechCaptureService {
         }
     }
 
-    func finishInput() {
+    func finishInput(automaticStop _: Bool) {
         samples?.cancel()
         ending = Task {
             try? await Task.sleep(for: .milliseconds(650))
@@ -212,7 +210,6 @@ final class UITestSpeechCapture: SpeechCaptureService {
     }
 
     func cancel() {
-        hasDetectedSpeech = false
         samples?.cancel()
         samples = nil
         ending?.cancel()
