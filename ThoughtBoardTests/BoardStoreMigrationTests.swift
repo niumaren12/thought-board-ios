@@ -55,6 +55,33 @@ final class BoardStoreMigrationTests: XCTestCase {
         }
     }
 
+    /// 共享目录非空但没有库时，保留目录内容并继续读写旧库。
+    func testFallsBackToLegacyWhenSharedDirectoryIsNotEmptyAndHasNoStore() throws {
+        try withStores { legacy, shared, defaults in
+            let original = try repository(in: legacy)
+            let project = try original.createProject(name: "原有项目", colorToken: "sage")
+            _ = try original.createIdea(text: "原有念头", source: .typed, projectID: project.id)
+            let snapshot = original.syncSnapshot
+            let files = FileManager.default
+            try files.createDirectory(at: shared, withIntermediateDirectories: true)
+            let marker = shared.appending(path: "keep.txt")
+            let markerContents = Data("已有文件".utf8)
+            try markerContents.write(to: marker)
+            let sharedStore = shared.appending(path: BoardRepository.storeFilename)
+
+            XCTAssertFalse(files.fileExists(atPath: sharedStore.path))
+            let fallback = try open(legacy: legacy, shared: shared, defaults: defaults)
+            XCTAssertEqual(fallback.syncSnapshot, snapshot)
+
+            _ = try fallback.createIdea(text: "回退后仍可保存", source: .typed, projectID: nil)
+            XCTAssertEqual(try repository(in: legacy).syncSnapshot, fallback.syncSnapshot)
+            XCTAssertEqual(try open(legacy: legacy, shared: nil, defaults: defaults).syncSnapshot,
+                           fallback.syncSnapshot)
+            XCTAssertEqual(try Data(contentsOf: marker), markerContents)
+            XCTAssertFalse(files.fileExists(atPath: sharedStore.path))
+        }
+    }
+
     /// 共享库已有资料时保留该库；切换完成后无法访问共享库应提示重试。
     func testKeepsExistingSharedStoreAndDoesNotReopenLegacyAfterSwitch() throws {
         try withStores { legacy, shared, defaults in

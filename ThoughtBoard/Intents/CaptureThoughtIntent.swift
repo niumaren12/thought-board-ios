@@ -23,6 +23,8 @@ struct CaptureThoughtIntent: AppIntent {
             try QuickCaptureStore.saveText(text, id: requestID, storeURL: url)
         } catch BoardRepositoryError.blankIdea {
             return .result(dialog: IntentDialog(stringLiteral: BoardRepositoryError.blankIdea.localizedDescription))
+        } catch BoardRepositoryError.storeUnavailable {
+            return .result(dialog: "请先打开一次小念头，再试一次")
         }
         return .result(dialog: "已记下")
     }

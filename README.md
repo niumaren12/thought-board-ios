@@ -22,3 +22,5 @@ iPhone 原生单机念头记录。首页固定显示排在前四位的项目，�
 4. 在 Xcode 顶部选中这台 iPhone，按 `⌘R` 安装并启动。主屏幕的应用名是「小念头」。[Apple 真机安装文档](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices)
 
 免费 Personal Team 的描述文件签发后七天到期。用同一签名团队和 Bundle ID 再次运行 `⌘R` 覆盖安装。覆盖前保留原 App，可以在 App 内导出一份看板数据备份。[Apple 个人团队说明](https://developer.apple.com/help/account/basics/about-your-developer-account/)
+
+**迁移后请勿安装迁移前的构建。** 旧版仍读取旧库，迁移后新增或修改的念头不会显示。确需回退时，先用当前版本的「本机数据导出」保存备份。
