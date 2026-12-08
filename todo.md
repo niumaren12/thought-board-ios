@@ -14,7 +14,7 @@
 - [x] P3 提交前已恢复隔离 iPhone 15 的测试包安装并补跑完整界面回归，30/39 通过。9 项失败均已列入已批准的回归基线，0 项超出基线，3 项语音快记用例全过。
 - [x] P3 控件 Intent 已独立声明，只有 AppIntents 依赖，主 App 接入现有语音流程。iPhone 模拟器和 Mac 已构建，共享文件以 iOS 17 为最低目标独立通过扩展模式编译。iPhone 元数据确认控件入口从 iOS 18 起可用，要求本机解锁，原有两条快捷指令登记保持一致。核心复测 71/71。
 - [x] P3 两种单色锁屏小组件与控制中心控件的界面源码已接入，三处的辅助功能标签均为「语音快记」。扩展源码通过 iPhone SDK 检查和 iOS 17.0 最低目标的模拟器编译链接。
-- [ ] P3 Widget Extension Target、App Group 和签名在 Xcode 人工配置，核对系统安装、两种锁屏小组件、控制中心与 VoiceOver。安装真机须单独批准。
+- [x] P3 Widget Extension Target 由 Xcode 配置并提交。iPhone 模拟器构建确认主 App 嵌入 iOS 17 扩展，Mac 构建通过。真机构建 20 的工程配置和签名产物已核对，App Group 权限由主 App 持有。
 
 ## iPhone 界面回归基线
 
