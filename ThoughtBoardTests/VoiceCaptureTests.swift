@@ -599,6 +599,53 @@ final class VoiceCaptureTests: XCTestCase {
         XCTAssertEqual(speech.starts, 1)
     }
 
+    func testQuickCaptureRecognitionFailureWithTranscriptRequestsKeyboardAndKeepsDraft() async throws {
+        for blocksDraftWrite in [false, true] {
+            let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+            let draftURL = folder.appending(path: "draft.json")
+            let file = VoiceCaptureDraftFile(url: draftURL)
+            let speech = FakeSpeechCapture()
+            var savedIdeas = 0
+            let capture = VoiceCaptureState(projectID: nil, service: speech, file: file) { _ in savedIdeas += 1 }
+
+            capture.updateText("已有草稿")
+            capture.beginQuickCapture()
+            await waitUntil { capture.phase == .recording }
+            let draftID = capture.draft.id
+            if blocksDraftWrite {
+                try FileManager.default.createDirectory(at: draftURL, withIntermediateDirectories: true)
+            }
+            speech.emit(.transcript(.init(text: "本次转写")))
+            XCTAssertFalse(capture.takeKeyboardRequest())
+            speech.emit(.failure)
+
+            XCTAssertEqual(capture.phase, .editing)
+            XCTAssertFalse(capture.isQuickCapture)
+            XCTAssertEqual(capture.draft.id, draftID)
+            XCTAssertEqual(capture.draft.text, "已有草稿本次转写")
+            XCTAssertTrue(capture.takeKeyboardRequest())
+            XCTAssertFalse(capture.takeKeyboardRequest())
+            XCTAssertNil(speech.sink)
+            XCTAssertEqual(capture.draftWriteFailed, blocksDraftWrite)
+
+            if blocksDraftWrite {
+                XCTAssertNil(capture.notice)
+                try FileManager.default.removeItem(at: draftURL)
+                capture.sceneActive()
+                XCTAssertFalse(capture.draftWriteFailed)
+                XCTAssertFalse(capture.takeKeyboardRequest())
+            } else {
+                XCTAssertEqual(capture.notice, "草稿已保留，可再次开麦。")
+            }
+            let persisted = try XCTUnwrap(file.load())
+            XCTAssertEqual(persisted.id, draftID)
+            XCTAssertEqual(persisted.text, "已有草稿本次转写")
+            XCTAssertEqual(speech.starts, 1)
+            XCTAssertEqual(savedIdeas, 0)
+        }
+    }
+
     /// 点结束进入最终转写后仍可取消，原来的语音草稿原样保留。
     func testQuickCaptureCancelRestoresExistingSpeechDraftAndIgnoresLateCallback() async throws {
         let (capture, speech, file) = try fixture()
