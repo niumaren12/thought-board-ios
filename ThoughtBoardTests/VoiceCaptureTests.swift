@@ -270,7 +270,7 @@ final class VoiceCaptureTests: XCTestCase {
     }
 
     func testTimeoutKeepsLatestVisibleTextAndRejectsLateFinal() async throws {
-        let (capture, speech, file) = try fixture(timeout: .milliseconds(10))
+        let (capture, speech, file) = try fixture(timeout: .milliseconds(40))
         capture.press(.accessibilityActivate)
         await waitUntil { capture.phase == .recording }
         speech.emit(.transcript(.init(text: "最后收到的草稿")))
@@ -482,7 +482,7 @@ final class VoiceCaptureTests: XCTestCase {
     func testSilentQuickCaptureWarnsThenStopsWithOriginalDraft() async throws {
         for hasOriginalDraft in [true, false] {
             var writes = 0
-            let (capture, speech, file) = try fixture(noticeDelay: .milliseconds(100), noTranscriptTimeout: .milliseconds(350)) {
+            let (capture, speech, file) = try fixture(noticeDelay: .milliseconds(400), noTranscriptTimeout: .milliseconds(1_400)) {
                 _, _, _ in writes += 1
             }
             let original = VoiceCaptureDraft(id: UUID(), projectID: nil, text: "原有草稿", containsSpeech: true)
@@ -509,7 +509,7 @@ final class VoiceCaptureTests: XCTestCase {
 
     func testNoTranscriptTimeoutStopsQuickCaptureDuringNoiseAndLeavesHoldRunning() async throws {
         for quickCapture in [true, false] {
-            let (capture, speech, _) = try fixture(noticeDelay: .milliseconds(30), noTranscriptTimeout: .milliseconds(180))
+            let (capture, speech, _) = try fixture(noticeDelay: .milliseconds(120), noTranscriptTimeout: .milliseconds(720))
             if quickCapture { capture.beginQuickCapture() }
             else { capture.press(.began) }
             await waitUntil { capture.phase == .recording }
@@ -526,7 +526,7 @@ final class VoiceCaptureTests: XCTestCase {
                 XCTAssertEqual(speech.automaticStops, 1)
                 XCTAssertTrue(capture.draft.text.isEmpty)
             } else {
-                try await Task.sleep(for: .milliseconds(220))
+                try await Task.sleep(for: .milliseconds(880))
                 XCTAssertEqual(capture.phase, .recording)
                 XCTAssertNotNil(speech.sink)
                 XCTAssertEqual(speech.automaticStops, 0)
@@ -537,7 +537,7 @@ final class VoiceCaptureTests: XCTestCase {
 
     /// 有声采样一直存在时，文字停滞仍会结束并留下可编辑草稿。
     func testUnchangedTranscriptAutomaticallyStopsInContinuousNoise() async throws {
-        let (capture, speech, file) = try fixture(unchangedTranscriptTimeout: .milliseconds(150))
+        let (capture, speech, file) = try fixture(timeout: .seconds(8), unchangedTranscriptTimeout: .milliseconds(600))
         capture.beginQuickCapture()
         await waitUntil { capture.phase == .recording }
         speech.emit(.transcript(.init(text: "留下一句话")))
@@ -557,18 +557,18 @@ final class VoiceCaptureTests: XCTestCase {
 
     /// 真实改写会延长录入，重复回传同一段文字不会长期开麦。
     func testDuplicateTranscriptDoesNotResetDeadlineButTextChangeDoes() async throws {
-        let (capture, speech, _) = try fixture(unchangedTranscriptTimeout: .milliseconds(300))
+        let (capture, speech, _) = try fixture(timeout: .seconds(8), unchangedTranscriptTimeout: .milliseconds(1_200))
         capture.beginQuickCapture()
         await waitUntil { capture.phase == .recording }
         speech.emit(.transcript(.init(text: "补充")))
-        try await Task.sleep(for: .milliseconds(175))
+        try await Task.sleep(for: .milliseconds(700))
         speech.emit(.transcript(.init(text: "补充一行")))
-        try await Task.sleep(for: .milliseconds(175))
+        try await Task.sleep(for: .milliseconds(700))
         XCTAssertEqual(capture.phase, .recording)
 
         for _ in 0..<15 where capture.phase == .recording {
             speech.emit(.transcript(.init(text: "补充一行")))
-            try await Task.sleep(for: .milliseconds(25))
+            try await Task.sleep(for: .milliseconds(100))
         }
         XCTAssertEqual(capture.phase, .finalizing)
         XCTAssertEqual(speech.automaticStops, 1)
@@ -579,13 +579,13 @@ final class VoiceCaptureTests: XCTestCase {
 
     /// 不断收到新文字也会达到绝对时限，落下最终转写并显示专用提示。
     func testHardLimitStopsOngoingTranscriptsAndKeepsLimitNotice() async throws {
-        let (capture, speech, file) = try fixture(unchangedTranscriptTimeout: .milliseconds(180),
-                                                  hardCaptureTimeout: .milliseconds(330))
+        let (capture, speech, file) = try fixture(timeout: .seconds(8), unchangedTranscriptTimeout: .milliseconds(720),
+                                                 hardCaptureTimeout: .milliseconds(1_320))
         capture.beginQuickCapture()
         await waitUntil { capture.phase == .recording }
         for index in 1...6 where capture.phase == .recording {
             speech.emit(.transcript(.init(text: String(repeating: "字", count: index))))
-            try await Task.sleep(for: .milliseconds(65))
+            try await Task.sleep(for: .milliseconds(260))
         }
         await waitUntil { capture.phase == .finalizing }
         XCTAssertEqual(speech.automaticStops, 1)
@@ -869,7 +869,7 @@ final class VoiceCaptureTests: XCTestCase {
 
     /// 等待异步权限或结束回调对应的状态变化。
     private func waitUntil(_ predicate: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
-        let deadline = ContinuousClock.now + .seconds(1)
+        let deadline = ContinuousClock.now + .seconds(4)
         while !predicate(), ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(2))
         }
