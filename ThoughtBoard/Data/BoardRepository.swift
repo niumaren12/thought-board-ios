@@ -196,6 +196,19 @@ final class BoardRepository {
         return projectID == nil ? active.sorted(by: Self.creationOrder) : active.sorted(by: Self.projectOrder)
     }
 
+    /// 在按创建时间倒序的快照中搜索正文，排除回收站里的念头和项目。
+    func searchIdeas(_ query: String, limit: Int = .max) -> [IdeaRecord] {
+        let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keyword.isEmpty, limit > 0 else { return [] }
+        let trashedProjectIDs = Set(snapshot.projects.lazy.filter { $0.deletedAt != nil }.map(\.id))
+        let matches = ideas.lazy.filter { idea in
+            guard idea.deletedAt == nil else { return false }
+            if let projectID = idea.projectID, trashedProjectIDs.contains(projectID) { return false }
+            return idea.text.range(of: keyword, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) != nil
+        }
+        return Array(matches.prefix(limit))
+    }
+
     private static func creationOrder(_ a: IdeaRecord, _ b: IdeaRecord) -> Bool {
         a.createdAt == b.createdAt ? a.id.uuidString < b.id.uuidString : a.createdAt < b.createdAt
     }

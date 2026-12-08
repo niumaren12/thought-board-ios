@@ -4,6 +4,63 @@ import XCTest
 @testable import ThoughtBoard
 
 final class BoardRepositoryTests: XCTestCase {
+    /// 中文匹配正文，并以创建时间倒序返回项目与首页的结果。
+    @MainActor
+    func testSearchIdeasMatchesChineseAndLimitsInNewestFirstOrder() throws {
+        let store = try BoardRepository(container: BoardRepository.makeContainer(inMemory: true))
+        let project = try store.createProject(name: "书桌布置", colorToken: "sand")
+        let older = try store.createIdea(text: "量一下书桌尺寸", source: .typed, projectID: project.id)
+        let newer = try store.createIdea(text: "书桌旁留一盏灯", source: .typed, projectID: nil)
+        try store.updateIdea(older.id, text: "量一下书桌和书架的尺寸", projectID: project.id)
+        try store.createIdea(text: "项目名不参与匹配", source: .typed, projectID: project.id)
+
+        XCTAssertEqual(store.searchIdeas(" \n 书桌\t ").map(\.id), [newer.id, older.id])
+        XCTAssertEqual(store.searchIdeas("书桌", limit: 1).map(\.id), [newer.id])
+        XCTAssertTrue(store.searchIdeas("书桌", limit: 0).isEmpty)
+        XCTAssertTrue(store.searchIdeas("书桌", limit: -1).isEmpty)
+    }
+
+    /// 匹配忽略大小写和变音符号，空白词和无匹配的词均返回空数组。
+    @MainActor
+    func testSearchIdeasHandlesCaseDiacriticsBlankAndMissingQuery() throws {
+        let store = try BoardRepository(container: BoardRepository.makeContainer(inMemory: true))
+        let idea = try store.createIdea(text: "Un Café près du bureau", source: .typed, projectID: nil)
+
+        XCTAssertEqual(store.searchIdeas("CAFE"), [idea])
+        XCTAssertEqual(store.searchIdeas("PrÈS"), [idea])
+        XCTAssertTrue(store.searchIdeas("").isEmpty)
+        XCTAssertTrue(store.searchIdeas(" \n\t ").isEmpty)
+        XCTAssertTrue(store.searchIdeas("茶馆").isEmpty)
+    }
+
+    /// 检索同时匹配全角词和对应的半角正文。
+    @MainActor
+    func testSearchIdeasMatchesFullwidthAndHalfwidthCharacters() throws {
+        let store = try BoardRepository(container: BoardRepository.makeContainer(inMemory: true))
+        let fullwidth = try store.createIdea(text: "记录ＡＢＣ１２３", source: .typed, projectID: nil)
+        let halfwidth = try store.createIdea(text: "记录xyz789", source: .typed, projectID: nil)
+
+        XCTAssertEqual(store.searchIdeas("abc123"), [fullwidth])
+        XCTAssertEqual(store.searchIdeas("ＸＹＺ７８９"), [halfwidth])
+    }
+
+    /// 软删除念头或其项目会从结果隐藏，恢复项目仍遵守念头自己的删除状态。
+    @MainActor
+    func testSearchIdeasExcludesTrashedIdeasAndProjects() throws {
+        let store = try BoardRepository(container: BoardRepository.makeContainer(inMemory: true))
+        let project = try store.createProject(name: "项目", colorToken: "sand")
+        let inside = try store.createIdea(text: "项目里的旅行计划", source: .typed, projectID: project.id)
+        let deleted = try store.createIdea(text: "删除的旅行计划", source: .typed, projectID: project.id)
+        let active = try store.createIdea(text: "首页的旅行计划", source: .typed, projectID: nil)
+        try store.softDeleteIdea(deleted.id)
+        let deletion = try XCTUnwrap(store.deletionRequest(for: project.id))
+        try store.deleteProject(deletion)
+
+        XCTAssertEqual(store.searchIdeas("旅行").map(\.id), [active.id])
+        try store.restoreProject(project.id)
+        XCTAssertEqual(store.searchIdeas("旅行").map(\.id), [active.id, inside.id])
+    }
+
     /// 新增、编辑、恢复和重开均保持创建顺序，时间并列使用稳定标识。
     @MainActor
     func testProjectCreationOrderSurvivesEditsRestoreAndReopen() throws {

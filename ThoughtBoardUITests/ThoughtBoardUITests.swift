@@ -2,6 +2,84 @@ import XCTest
 
 final class ThoughtBoardUITests: XCTestCase {
 
+    /// 搜索初次聚焦，显示两类空状态，打开并返回现有编辑页后保留结果。
+    func testSearchIdeasOpensExistingEditorAndKeepsQuery() {
+        continueAfterFailure = false
+        let app = launchList()
+        let input = app.textViews["idea-input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.tap()
+        input.typeText("coffee note")
+        app.buttons["save-text"].tap()
+
+        let search = app.buttons["home-search"]
+        XCTAssertEqual(search.label, "搜索念头")
+        search.tap()
+        let query = app.textFields["search-query"]
+        XCTAssertTrue(query.waitForExistence(timeout: 5))
+        XCTAssertEqual(query.label, "搜索关键词")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["输入关键词搜索念头"].waitForExistence(timeout: 5))
+
+        query.typeText("missing")
+        XCTAssertTrue(app.staticTexts["没找到相关念头"].waitForExistence(timeout: 5))
+        query.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "missing".count) + "coffee")
+        let result = app.buttons["search-result"]
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+        XCTAssertTrue(result.label.contains("coffee note，未归类，"))
+        capture("P4-搜索结果", in: app)
+        result.tap()
+        let editor = app.textViews["idea-editor"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        XCTAssertEqual(editor.value as? String, "coffee note")
+        app.buttons["完成"].tap()
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+        XCTAssertEqual(query.value as? String, "coffee")
+        XCTAssertTrue(result.label.contains("coffee note，未归类，"))
+    }
+
+    /// 两种首页焦点状态均按原样恢复，只有明确语音深链可以开麦。
+    func testSearchBackRestoresHomeKeyboardWithoutRecording() throws {
+        continueAfterFailure = false
+        let app = launchList(voice: true)
+        let input = app.textViews["idea-input"]
+        let search = app.buttons["home-search"]
+        let back = app.buttons["search-back"]
+        let keyboard = app.keyboards.firstMatch
+        let listening = app.staticTexts["voice-quick-status"]
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        XCTAssertFalse(keyboard.exists)
+        capture("P4-首页搜索入口", in: app)
+
+        search.tap()
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        XCTAssertEqual(back.label, "返回首页")
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        back.tap()
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        let keyboardHidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: keyboard)
+        XCTAssertEqual(XCTWaiter.wait(for: [keyboardHidden], timeout: 5), .completed)
+        XCTAssertFalse(listening.exists)
+
+        input.tap()
+        input.typeText("draft")
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        search.tap()
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        back.tap()
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        XCTAssertFalse(listening.exists)
+        input.typeText(" kept")
+        XCTAssertEqual(input.value as? String, "draft kept")
+
+        let voiceURL = try XCTUnwrap(URL(string: "thoughtboard://capture?mode=voice"))
+        app.open(voiceURL)
+        XCTAssertTrue(listening.waitForExistence(timeout: 5))
+        XCTAssertEqual(listening.label, "正在听")
+        app.buttons["voice-quick-cancel"].tap()
+    }
+
     /// 普通打开停在首页，明确语音深链才开麦。结束留下草稿，取消只撤回第二次语音。
     func testQuickVoiceEntryCanFinishAndCancelWithoutSaving() throws {
         continueAfterFailure = false

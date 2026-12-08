@@ -21,6 +21,8 @@ struct BoardView: View {
     @State private var voice: VoiceCaptureState?
     @State private var homeCapture: VoiceCaptureState?
     @State private var homeDockExpanded = false
+    @State private var homeInputFocused = false
+    @State private var restoreHomeKeyboardAfterSearch = false
     @State private var greetingHeight: CGFloat = 0
     @State private var homeProjectsExpanded = false
     @State private var homeCardMenu: UUID?
@@ -40,6 +42,8 @@ struct BoardView: View {
                     switch destination {
                     case .trash:
                         ProjectTrash(repository: repository)
+                    case .search:
+                        IdeaSearchView(repository: repository, onOpenIdea: openIdea)
                     case .project(let id):
                         if let project = repository.projects.first(where: { $0.id == id }) {
                             ProjectDetail(
@@ -116,12 +120,17 @@ struct BoardView: View {
     /// 菜单行始终可用。长稿需要问候行的空间时，由写作区接管。
     private var home: some View {
         VStack(spacing: 0) {
-            RoundControl(icon: "line.3.horizontal", label: "打开菜单", action: openMenu)
-                .accessibilityIdentifier("home-menu")
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 20)
-                .padding(.top, 6)
-                .background { menuSwipeSurface }
+            HStack {
+                RoundControl(icon: "line.3.horizontal", label: "打开菜单", action: openMenu)
+                    .accessibilityIdentifier("home-menu")
+                Spacer()
+                RoundControl(icon: "magnifyingglass", label: "搜索念头", action: openSearch)
+                    .accessibilityIdentifier("home-search")
+                    .disabled(homeCapture?.isCapturing == true)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 6)
+            .background { menuSwipeSurface }
 
             GeometryReader { writingArea in
                 VStack(spacing: 0) {
@@ -154,6 +163,7 @@ struct BoardView: View {
                     }
                     if let homeCapture {
                         InputDock(placeholder: "写下一个念头…", capture: homeCapture, onFocus: { focused in
+                            homeInputFocused = focused
                             if focused { homeReveal = nil }
                         }, maximumHeight: writingArea.size.height - 8,
                         upperContentHeight: greetingHeight + 44
@@ -177,6 +187,11 @@ struct BoardView: View {
         .accessibilityHidden(showsMenu)
         .overlay { if showsMenu { menuDrawer } }
         .toolbar(.hidden, for: .navigationBar)
+        .onAppear {
+            guard path.isEmpty, restoreHomeKeyboardAfterSearch else { return }
+            restoreHomeKeyboardAfterSearch = false
+            homeCapture?.requestKeyboard()
+        }
         .onChange(of: repository.projects.count) { _, count in
             if count <= 4 { homeProjectsExpanded = false }
         }
@@ -543,6 +558,14 @@ struct BoardView: View {
         showsMenu = true
     }
 
+    /// 记录进入搜索前首页是否正在输入，返回时按原状态恢复。
+    private func openSearch() {
+        homeCardMenu = nil
+        homeReveal = nil
+        restoreHomeKeyboardAfterSearch = homeInputFocused
+        path.append(.search)
+    }
+
     /// 只在前台消费系统请求，在现有首页编辑器内开始录音或唤起键盘。
     private func openQuickCaptureIfReady() {
         guard scenePhase == .active, let mode = quickCapture.take() else { return }
@@ -553,6 +576,7 @@ struct BoardView: View {
         showsMenu = false
         homeCardMenu = nil
         homeReveal = nil
+        restoreHomeKeyboardAfterSearch = false
         path.removeAll()
         restoreVoice(in: nil)
         guard let homeCapture else { return }
@@ -831,7 +855,7 @@ struct Notice {
 }
 
 private enum BoardDestination: Hashable {
-    case project(UUID), trash
+    case project(UUID), trash, search
 
     var projectID: UUID? {
         if case .project(let id) = self { return id }
