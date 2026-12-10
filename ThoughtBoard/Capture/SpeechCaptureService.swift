@@ -49,7 +49,8 @@ final class OnDeviceSpeechCapture: SpeechCaptureService {
     }
 
     /// 一次录音使用同一个音频引擎，按住录音继续沿用原来的停顿行为。
-    func start(autoStopAfter: TimeInterval?, receive: @escaping @MainActor @Sendable (SpeechCaptureEvent) -> Void) throws {
+    func start(autoStopAfter: TimeInterval?, isQuickCapture: Bool,
+               receive: @escaping @MainActor @Sendable (SpeechCaptureEvent) -> Void) throws {
         cancel()
         guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")),
               recognizer.supportsOnDeviceRecognition, recognizer.isAvailable else {
@@ -59,7 +60,7 @@ final class OnDeviceSpeechCapture: SpeechCaptureService {
             try session.setCategory(.record, mode: .measurement, options: .allowBluetoothHFP)
             try session.setActive(true)
             ownsSession = true
-            if autoStopAfter != nil {
+            if isQuickCapture {
                 previousHapticsSetting = session.allowHapticsAndSystemSoundsDuringRecording
                 try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
             }
@@ -116,7 +117,7 @@ final class OnDeviceSpeechCapture: SpeechCaptureService {
             }
             engine.prepare()
             try engine.start()
-            if autoStopAfter != nil {
+            if isQuickCapture {
                 #if DEBUG
                 logger.notice("语音快记已开始收音")
                 #endif

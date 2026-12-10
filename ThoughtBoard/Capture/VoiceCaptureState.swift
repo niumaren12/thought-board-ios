@@ -26,7 +26,8 @@ enum VoicePressEvent {
 protocol SpeechCaptureService: AnyObject {
     var needsPermission: Bool { get }
     func requestAccess() async -> SpeechCaptureAccess
-    func start(autoStopAfter: TimeInterval?, receive: @escaping @MainActor @Sendable (SpeechCaptureEvent) -> Void) throws
+    func start(autoStopAfter: TimeInterval?, isQuickCapture: Bool,
+               receive: @escaping @MainActor @Sendable (SpeechCaptureEvent) -> Void) throws
     func finishInput(automaticStop: Bool)
     func cancel()
 }
@@ -114,12 +115,16 @@ final class VoiceCaptureState {
     private(set) var keyboardRequest: UUID?
 
     enum QuickCaptureTiming {
+        /// 菜单偏好只影响下一次快记。首次使用时由用户主动结束。
+        static let pauseAutoStopPreferenceKey = "quickCapturePauseAutoStop"
+        static let pauseAutoStopDefault = false
+
         /// 首段非空转写后允许的连续静音时长，之后的有声采样会重置计时。
         static let pauseAfterTranscript: TimeInterval = 3
         /// 从开麦到仍无转写时显示提示的时长。
         static let noTranscriptNoticeDelay: Duration = .seconds(8)
         /// 从开麦起一直没有非空转写时的停麦时长。
-        static let noTranscriptTimeout: Duration = .seconds(15)
+        static let noTranscriptTimeout: Duration = .seconds(30)
         /// 首段非空转写后，从最近一次文字变化起算的停麦时长。
         static let unchangedTranscriptTimeout: Duration = .seconds(5)
         /// 从实际开麦起算的单次语音快记绝对时限。
@@ -127,6 +132,9 @@ final class VoiceCaptureState {
     }
 
     private static let noTranscriptNotice = "没听清，可以再说一次。"
+    private static let waitingForTranscriptNotice = "还在听，想好了再说。"
+    private static let manualNoTranscriptEndNotice = "录音已结束，没有新增文字。"
+    private static let recognitionTimedOutNotice = "本次语音识别已到时限，可再次开麦。"
     private static let retainedTranscriptNotice = "草稿已保留，可再次开麦。"
 
     var isQuickCapture: Bool { quickBaseline != nil }
@@ -146,6 +154,7 @@ final class VoiceCaptureState {
     @ObservationIgnored private var reachedHardLimit = false
     @ObservationIgnored private var authorizingQuickCapture = false
     private var quickBaseline: VoiceCaptureDraft?
+    @ObservationIgnored private var pauseAutoStop = false
     @ObservationIgnored private var recognitionID = UUID()
     @ObservationIgnored private var permissionTask: Task<Void, Never>?
     @ObservationIgnored private var noTranscriptTimer: Task<Void, Never>?
@@ -278,7 +287,7 @@ final class VoiceCaptureState {
     }
 
     /// 仅在明确的语音入口开麦。首次需要权限时先进入键盘，不弹出权限请求。
-    func beginQuickCapture() {
+    func beginQuickCapture(pauseAutoStop: Bool = QuickCaptureTiming.pauseAutoStopDefault) {
         if [.idle, .saved, .closed, .draftUnavailable].contains(phase) { open() }
         guard canBeginPress, appIsActive, !authorizingQuickCapture else { return }
         guard phase != .draftUnavailable else {
@@ -291,6 +300,7 @@ final class VoiceCaptureState {
             return
         }
         quickBaseline = draft
+        self.pauseAutoStop = pauseAutoStop
         beginPress(PendingPress(accessible: false, selection: nil))
     }
 
@@ -375,7 +385,8 @@ final class VoiceCaptureState {
             guard recognitionID == id, pressActive, appIsActive else { return }
             do {
                 phase = .recording
-                try service.start(autoStopAfter: isQuickCapture ? quickCaptureSilence : nil) { [weak self] event in
+                let autoStopAfter = isQuickCapture && pauseAutoStop ? quickCaptureSilence : nil
+                try service.start(autoStopAfter: autoStopAfter, isQuickCapture: isQuickCapture) { [weak self] event in
                     self?.receive(event, id: id)
                 }
                 guard recognitionID == id, phase == .recording else { return }
@@ -390,22 +401,24 @@ final class VoiceCaptureState {
         }
     }
 
-    /// 两个计时都以实际开麦为起点。按住说话沿用无字提示，但不会自动停麦。
+    /// 两种语音快记共用无转写和总时长兜底，按住说话只沿用原来的无字提示。
     private func startCaptureTimers(for id: UUID) {
         let clock = ContinuousClock()
         let startedAt = clock.now
         let noticeAt = startedAt + noTranscriptNoticeDelay
         let stopAt = startedAt + noTranscriptTimeout
         let quickCapture = isQuickCapture
+        let manualQuickCapture = quickCapture && !pauseAutoStop
         noTranscriptTimer = Task { [weak self] in
             try? await clock.sleep(until: noticeAt)
             guard !Task.isCancelled, self?.isAwaitingTranscript(id: id) == true else { return }
-            self?.notice = Self.noTranscriptNotice
+            self?.notice = manualQuickCapture ? Self.waitingForTranscriptNotice : Self.noTranscriptNotice
 
             guard quickCapture else { return }
             try? await clock.sleep(until: stopAt)
             guard !Task.isCancelled, let self, self.appIsActive, self.isAwaitingTranscript(id: id) else { return }
-            self.stop(phase: self.hasText ? .editing : .idle, notice: Self.noTranscriptNotice, automaticStop: true)
+            let endNotice = manualQuickCapture ? Self.manualNoTranscriptEndNotice : Self.noTranscriptNotice
+            self.stop(phase: self.hasText ? .editing : .idle, notice: endNotice, automaticStop: true)
         }
         guard quickCapture else { return }
         let hardLimitAt = startedAt + hardCaptureTimeout
@@ -563,13 +576,13 @@ final class VoiceCaptureState {
         case .speechPause:
             transcript.notePause()
         case .silenceLimit:
-            endQuickCaptureAutomatically()
+            if pauseAutoStop { endQuickCaptureAutomatically() }
         case .transcript(let update):
             let previousText = transcript.text
             transcript.update(update)
             let text = transcript.text
             if let insertion, !text.isEmpty {
-                if text != previousText, phase == .recording, isQuickCapture {
+                if text != previousText, phase == .recording, isQuickCapture, pauseAutoStop {
                     startUnchangedTranscriptTimer(for: id)
                 }
                 let prefix = insertion.prefix + text
@@ -583,10 +596,14 @@ final class VoiceCaptureState {
             let hasResult = !transcript.text.isEmpty
             if phase == .recording {
                 if isQuickCapture {
+                    let timedOut: Bool
+                    if case .timedOut = event { timedOut = true } else { timedOut = false }
                     if hasResult {
-                        stopWithQuickCaptureDraft(automaticStop: true)
+                        stopWithQuickCaptureDraft(automaticStop: true,
+                                                  notice: timedOut ? Self.recognitionTimedOutNotice : Self.retainedTranscriptNotice)
                     } else {
-                        stop(phase: hasText ? .editing : .idle, notice: Self.noTranscriptNotice, automaticStop: true)
+                        let endNotice = timedOut ? Self.recognitionTimedOutNotice : Self.noTranscriptNotice
+                        stop(phase: hasText ? .editing : .idle, notice: endNotice, automaticStop: true)
                     }
                 } else {
                     interrupted()
@@ -611,9 +628,10 @@ final class VoiceCaptureState {
     }
 
     /// 停麦后沿用草稿重试结果，写入失败时让界面说明文字暂时留在本页。
-    private func stopWithQuickCaptureDraft(useKeyboard: Bool = false, automaticStop: Bool = false) {
+    private func stopWithQuickCaptureDraft(useKeyboard: Bool = false, automaticStop: Bool = false,
+                                           notice: String? = nil) {
         stop(phase: .editing, automaticStop: automaticStop)
-        if !draftWriteFailed { notice = Self.retainedTranscriptNotice }
+        if !draftWriteFailed { self.notice = notice ?? Self.retainedTranscriptNotice }
         if useKeyboard { requestKeyboard() }
     }
 
@@ -631,6 +649,7 @@ final class VoiceCaptureState {
         pressActive = false
         accessibilityRecording = false
         quickBaseline = nil
+        pauseAutoStop = false
         reachedHardLimit = false
         if automaticStop { service.finishInput(automaticStop: true) }
         service.cancel()

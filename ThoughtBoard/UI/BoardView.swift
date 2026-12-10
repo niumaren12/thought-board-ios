@@ -7,6 +7,8 @@ struct BoardView: View {
     var sync: BoardSyncSession? = nil
     let quickCapture: QuickCaptureEntry
 
+    @AppStorage(VoiceCaptureState.QuickCaptureTiming.pauseAutoStopPreferenceKey)
+    private var pauseAutoStop = VoiceCaptureState.QuickCaptureTiming.pauseAutoStopDefault
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.displayScale) private var displayScale
     @State private var path: [BoardDestination] = []
@@ -521,7 +523,8 @@ struct BoardView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("关闭项目菜单")
                 .frame(maxWidth: .infinity, alignment: .trailing)
-                LocalMenuDrawer(repository: repository, deletionError: menuDeletionError, sync: sync, action: handleMenu)
+                LocalMenuDrawer(repository: repository, deletionError: menuDeletionError, sync: sync,
+                                pauseAutoStop: $pauseAutoStop, action: handleMenu)
                     .frame(width: drawerWidth)
                     .background {
                         Cosmos.surface.ignoresSafeArea(.container, edges: [.top, .bottom, .leading])
@@ -583,7 +586,7 @@ struct BoardView: View {
         homeCapture.sceneActive()
         if mode == .voice {
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-            homeCapture.beginQuickCapture()
+            homeCapture.beginQuickCapture(pauseAutoStop: pauseAutoStop)
         } else {
             homeCapture.interrupted()
             homeCapture.requestKeyboard()

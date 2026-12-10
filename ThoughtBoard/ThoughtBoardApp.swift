@@ -186,7 +186,8 @@ final class UITestSpeechCapture: SpeechCaptureService {
         return .granted
     }
 
-    func start(autoStopAfter: TimeInterval?, receive: @escaping @MainActor @Sendable (SpeechCaptureEvent) -> Void) throws {
+    func start(autoStopAfter _: TimeInterval?, isQuickCapture _: Bool,
+               receive: @escaping @MainActor @Sendable (SpeechCaptureEvent) -> Void) throws {
         if unavailable { throw SpeechCaptureError.unavailable }
         self.receive = receive
         samples = Task {

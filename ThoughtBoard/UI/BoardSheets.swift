@@ -520,6 +520,7 @@ struct LocalMenuDrawer: View {
     let repository: BoardRepository
     let deletionError: String?
     var sync: BoardSyncSession? = nil
+    @Binding var pauseAutoStop: Bool
     let action: (LocalMenuAction) -> Void
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var reveal: ProjectSwipeReveal?
@@ -578,6 +579,10 @@ struct LocalMenuDrawer: View {
                 menuRow("启用语音快记") { action(.authorizeVoice) }
                     .accessibilityHint("提前授权麦克风和语音识别，方便直接录音")
                     .accessibilityIdentifier("menu-authorize-voice")
+                Toggle("停顿自动结束", isOn: $pauseAutoStop)
+                    .frame(minHeight: 44)
+                    .accessibilityLabel("停顿自动结束")
+                    .accessibilityIdentifier("menu-voice-pause-auto-stop")
                 menuRow("本机数据导出") { action(.export) }
                 menuRow("关于") { action(.about) }
             }

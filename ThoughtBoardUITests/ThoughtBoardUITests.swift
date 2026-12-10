@@ -80,6 +80,30 @@ final class ThoughtBoardUITests: XCTestCase {
         app.buttons["voice-quick-cancel"].tap()
     }
 
+    /// 现有菜单中的开关默认关闭，重新启动后保留用户选择。
+    func testPauseAutoStopPreferencePersistsAcrossLaunch() {
+        continueAfterFailure = false
+        let app = launchList()
+        openHomeDrawer(app)
+        let setting = app.switches["menu-voice-pause-auto-stop"]
+        XCTAssertTrue(setting.waitForExistence(timeout: 5))
+        XCTAssertEqual(setting.label, "停顿自动结束")
+        XCTAssertEqual(setting.value as? String, "0")
+        // 原生开关在整行辅助功能元素的右侧。点按实际控件。
+        setting.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "1"), object: setting)
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 5), .completed)
+
+        app.terminate()
+        app.launch()
+        openHomeDrawer(app)
+        XCTAssertTrue(setting.waitForExistence(timeout: 5))
+        XCTAssertEqual(setting.value as? String, "1")
+        setting.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        let disabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "0"), object: setting)
+        XCTAssertEqual(XCTWaiter.wait(for: [disabled], timeout: 5), .completed)
+    }
+
     /// 普通打开停在首页，明确语音深链才开麦。结束留下草稿，取消只撤回第二次语音。
     func testQuickVoiceEntryCanFinishAndCancelWithoutSaving() throws {
         continueAfterFailure = false
@@ -96,7 +120,9 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertTrue(waitForQuickText("今天去超市回来买杯咖啡", in: input))
         XCTAssertFalse(app.buttons["save-text"].isEnabled)
         capture("P2-语音快记录音中", in: app)
-        app.buttons["voice-quick-stop"].tap()
+        let stop = app.buttons["voice-quick-stop"]
+        XCTAssertTrue(stop.isHittable)
+        stop.tap()
         XCTAssertTrue(app.buttons["save-text"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
         XCTAssertEqual(homeIdeas(app).count, 0)
 
