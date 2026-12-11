@@ -30,6 +30,7 @@ struct BoardView: View {
     @State private var homeCardMenu: UUID?
     @State private var homeIdeasHeaderHeight: CGFloat = 0
     @State private var lastHomeSave: UUID?
+    @State private var lastProjectSave: UUID?
     @ScaledMetric(relativeTo: .body) private var numberWidth: CGFloat = 24
     @State private var drafts: [UUID: VoiceCaptureState] = [:]
     @State private var notice: Notice?
@@ -49,7 +50,7 @@ struct BoardView: View {
                     case .project(let id):
                         if let project = repository.projects.first(where: { $0.id == id }) {
                             ProjectDetail(
-                                project: project, repository: repository, capture: drafts[id],
+                                project: project, repository: repository, capture: drafts[id], lastSave: $lastProjectSave,
                                 onEditIdea: openIdea, onEditProject: { route = .project(id) },
                                 onMoveToUnclassified: moveToUnclassified,
                                 onDeleteProject: { pendingDeletion = repository.deletionRequest(for: id) },
@@ -68,7 +69,12 @@ struct BoardView: View {
         .task(id: scenePhase) {
             guard scenePhase == .active else { sync?.stopPhoneSync(); return }
             do {
+                let knownIDs = Set(repository.ideas.map(\.id))
                 try repository.reload()
+                // 文字快捷指令写入同一份库，回前台时露出新出现的首页首条。
+                if let newest = repository.activeIdeas(in: nil).first, !knownIDs.contains(newest.id) {
+                    revealHomeSave(newest.id)
+                }
             } catch {
                 show(error.localizedDescription)
                 return
@@ -236,14 +242,10 @@ struct BoardView: View {
                     .scrollDismissesKeyboard(.interactively)
                     .scrollBounceBehavior(.basedOnSize)
                     .accessibilityIdentifier("home-ideas")
-                    .onChange(of: lastHomeSave, initial: true) { _, id in
-                        guard !homeDockExpanded, !homeProjectsExpanded, let id else { return }
-                        scroll.scrollTo(id, anchor: .bottom)
-                        lastHomeSave = nil
-                    }
-                    .onChange(of: homeDockExpanded || homeProjectsExpanded) { _, hidden in
-                        guard !hidden, let id = lastHomeSave else { return }
-                        scroll.scrollTo(id, anchor: .bottom)
+                    .onChange(of: homeDockExpanded || homeProjectsExpanded ? nil : lastHomeSave,
+                              initial: true) { _, id in
+                        guard let id else { return }
+                        scroll.scrollTo(id, anchor: .top)
                         lastHomeSave = nil
                     }
                 }
@@ -617,13 +619,20 @@ struct BoardView: View {
         let capture = VoiceCaptureState(projectID: projectID, service: makeSpeechCaptureService(), file: file,
                                         isAlreadySaved: alreadySaved, recoverDraft: recoverDraft) { draft in
             let idea = try repository.createIdea(text: draft.text, source: draft.source, projectID: projectID, id: draft.id)
-            if projectID == nil { lastHomeSave = idea.id }
+            if projectID == nil { revealHomeSave(idea.id) }
+            else { lastProjectSave = idea.id }
         }
         if scenePhase != .active { capture.sceneInactive(background: scenePhase == .background) }
         capture.open()
         if let projectID { drafts[projectID] = capture }
         else { homeCapture = capture }
         voice = capture
+    }
+
+    /// 全部项目面板会盖住未归类列表，发送或读回新念头后收起面板再定位。
+    private func revealHomeSave(_ id: UUID) {
+        homeProjectsExpanded = false
+        lastHomeSave = id
     }
 
     /// 新建、项目导航和本机设置沿用原入口。

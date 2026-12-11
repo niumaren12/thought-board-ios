@@ -190,10 +190,9 @@ final class BoardRepository {
         }
     }
 
-    /// 首页按创建时间。项目内尚未编号的旧记录依创建顺序排在显式顺序之前。
+    /// 首页和项目均优先显示新建时分配的靠前槽位，未编号的旧记录维持创建顺序。
     func activeIdeas(in projectID: UUID?) -> [IdeaRecord] {
-        let active = ideas.filter { $0.projectID == projectID && $0.deletedAt == nil }
-        return projectID == nil ? active.sorted(by: Self.creationOrder) : active.sorted(by: Self.projectOrder)
+        ideas.filter { $0.projectID == projectID && $0.deletedAt == nil }.sorted(by: Self.ideaOrder)
     }
 
     /// 在按创建时间倒序的快照中搜索正文，排除回收站里的念头和项目。
@@ -213,20 +212,32 @@ final class BoardRepository {
         a.createdAt == b.createdAt ? a.id.uuidString < b.id.uuidString : a.createdAt < b.createdAt
     }
 
-    private static func projectOrder(_ a: IdeaRecord, _ b: IdeaRecord) -> Bool {
+    private static func ideaOrder(_ a: IdeaRecord, _ b: IdeaRecord) -> Bool {
         let left = a.sortIndex ?? -1
         let right = b.sortIndex ?? -1
-        return left == right ? creationOrder(a, b) : left < right
+        if left != right { return left < right }
+        // 离线时两端可能分配同一个新槽位。保持旧槽位的次序，新槽位并列时按创建时间倒序。
+        if left < -1 { return newestFirst(a.createdAt, a.id, b.createdAt, b.id) }
+        return creationOrder(a, b)
     }
 
     /// 旧版有效念头也有位置。没有序号的旧版已删除念头尚没有可恢复的槽位。
     private func projectSlots(_ projectID: UUID) -> [IdeaRecord] {
         ideas.filter { $0.projectID == projectID && ($0.deletedAt == nil || $0.sortIndex != nil) }
-            .sorted(by: Self.projectOrder)
+            .sorted(by: Self.ideaOrder)
     }
 
+    /// 移入与旧版恢复仍追加，尾部编号也要越过未编号的旧槽位。
     private func nextSortIndex(in projectID: UUID) -> Int {
-        (ideas.lazy.filter { $0.projectID == projectID }.compactMap(\.sortIndex).max() ?? -1) + 1
+        max(-1, ideas.lazy.filter { $0.projectID == projectID }.compactMap(\.sortIndex).max() ?? -1) + 1
+    }
+
+    /// 只为新记录分配槽位，包含已删除的槽位，避免重排旧记录或占用其恢复位置。
+    private func firstSortIndex(in projectID: UUID?) throws -> Int {
+        let existing = ideas.lazy.filter { $0.projectID == projectID }.compactMap(\.sortIndex).min()
+        let (index, overflow) = min(-1, existing ?? -1).subtractingReportingOverflow(1)
+        guard !overflow else { throw BoardRepositoryError.saveFailed }
+        return index
     }
 
     /// 只重排有效念头在现有槽位里的次序，已删除念头保留其恢复位置。
@@ -305,7 +316,7 @@ final class BoardRepository {
         let record = IdeaRecord(
             id: id, text: text, originalText: source == .speech ? text : nil, source: source,
             projectID: projectID, deletedAt: nil, createdAt: now, updatedAt: now,
-            sortIndex: projectID.map(nextSortIndex)
+            sortIndex: try firstSortIndex(in: projectID)
         )
         try commit {
             context.insert(StoredIdea(record))
@@ -729,12 +740,18 @@ extension BoardRepository {
                 if choice == .useIncoming && exists != current { throw BoardSyncError.outdatedConflict }
                 let project = incoming.projectID.flatMap { target in self.projects.contains { $0.id == target } ? target : nil }
                 let newID = choice == .keepBoth ? UUID() : incoming.id
+                let sortIndex: Int? = if choice == .keepBoth {
+                    try firstSortIndex(in: project)
+                } else if project == incoming.projectID {
+                    incoming.sortIndex
+                } else {
+                    project.map(nextSortIndex)
+                }
                 if choice == .useIncoming { ideas.removeAll { $0.id == incoming.id } }
                 ideas.append(IdeaRecord(id: newID, text: incoming.text, originalText: incoming.originalText,
                                         source: incoming.source, projectID: project, deletedAt: nil,
                                         createdAt: choice == .keepBoth ? Date() : incoming.createdAt, updatedAt: Date(),
-                                        sortIndex: choice == .useIncoming && project == incoming.projectID
-                                            ? incoming.sortIndex : project.map(nextSortIndex)))
+                                        sortIndex: sortIndex))
             case .project(let current, let incoming):
                 guard choice == .useIncoming, let incoming,
                       projects.first(where: { $0.id == incoming.id }) == current else {

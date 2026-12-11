@@ -111,13 +111,13 @@ struct ThoughtBoardApp: App {
             return
         }
         if sample == "home-long" {
-            for index in 1...18 {
+            for index in (1...18).reversed() {
                 try store.createIdea(text: String(format: "未归类念头 %02d", index), source: .typed, projectID: nil)
             }
         }
         if sample == "home-notes" {
             for text in ["把窗台留给一小盆薄荷。", "周末去旧书店看看，顺路买一支写起来顺手的笔。",
-                         "试试换一条回家的路。\n把路过的小店记下来。", "想起一个还没写完的故事。"] {
+                         "试试换一条回家的路。\n把路过的小店记下来。", "想起一个还没写完的故事。"].reversed() {
                 try store.createIdea(text: text, source: .typed, projectID: nil)
             }
         }
@@ -130,13 +130,13 @@ struct ThoughtBoardApp: App {
             for (name, color) in [("周末", "slate"), ("日常", "sage"), ("未分类样例", "taupe"), ("旅行", "clay")] {
                 try store.createProject(name: name, colorToken: color)
             }
-            try store.createIdea(text: "量一下书桌尺寸。", source: .typed, projectID: study.id)
             let long = (1...45).map { "长文第\($0)行，桌子的位置和尺寸。" }.joined(separator: "\n")
             try store.createIdea(text: long, source: .typed, projectID: study.id)
+            try store.createIdea(text: "量一下书桌尺寸。", source: .typed, projectID: study.id)
             return
         }
         if sample == "long-project" {
-            for index in 1...18 {
+            for index in (1...18).reversed() {
                 try store.createIdea(text: String(format: "位置测试 %02d", index), source: .typed, projectID: study.id)
             }
             return
@@ -146,7 +146,7 @@ struct ThoughtBoardApp: App {
         let studyNotes = forLockedReview
             ? ["想要一盏暖一点的落地灯。", "比较几家装修报价。", "量一下书桌尺寸，\n看看窗边能不能放下小书架。"]
             : ["量一下书桌尺寸", "比较几家装修报价", "想要一盏暖一点的落地灯"]
-        for text in studyNotes {
+        for text in studyNotes.reversed() {
             try store.createIdea(text: text, source: .typed, projectID: study.id)
         }
         try store.createIdea(text: "去看展", source: .typed, projectID: weekend.id)

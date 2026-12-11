@@ -8,6 +8,7 @@ struct MacBoardView: View {
 
     @State private var section: Section = .inbox
     @State private var selected: UUID?
+    @State private var lastSave: UUID?
     @State private var drafts: [UUID: Draft] = [:]
     @State private var showsDeleted = false
     @State private var showsSync = false
@@ -230,26 +231,35 @@ struct MacBoardView: View {
             Divider()
             if section == .trash { trashList }
             else {
-                ScrollView {
-                    LazyVStack(spacing: 3) {
-                        if !showsDeleted {
-                            ForEach(drafts.values.filter { $0.original == nil && $0.project == section.projectID }.sorted {
-                                $0.id.uuidString < $1.id.uuidString
-                            }, id: \.id) { draft in
-                                Button {
-                                    selected = draft.id
-                                } label: {
-                                    Label(draft.title.isEmpty ? "未保存的念头" : draft.title, systemImage: "pencil")
-                                        .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                ScrollViewReader { scroll in
+                    ScrollView {
+                        LazyVStack(spacing: 3) {
+                            if !showsDeleted {
+                                ForEach(drafts.values.filter { $0.original == nil && $0.project == section.projectID }.sorted {
+                                    $0.id.uuidString < $1.id.uuidString
+                                }, id: \.id) { draft in
+                                    Button {
+                                        selected = draft.id
+                                    } label: {
+                                        Label(draft.title.isEmpty ? "未保存的念头" : draft.title, systemImage: "pencil")
+                                            .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                                    }
+                                    .buttonStyle(.plain).padding(9)
+                                    .background(selected == draft.id ? Self.accent.opacity(0.16) : Color.clear,
+                                                in: RoundedRectangle(cornerRadius: 8))
                                 }
-                                .buttonStyle(.plain).padding(9)
-                                .background(selected == draft.id ? Self.accent.opacity(0.16) : Color.clear,
-                                            in: RoundedRectangle(cornerRadius: 8))
+                            }
+                            ForEach(showsDeleted ? deleted : active) { idea in
+                                ideaRow(idea).id(idea.id)
                             }
                         }
-                        ForEach(showsDeleted ? deleted : active, content: ideaRow)
+                        .padding(8)
                     }
-                    .padding(8)
+                    .onChange(of: lastSave, initial: true) { _, id in
+                        guard let id else { return }
+                        scroll.scrollTo(id, anchor: .top)
+                        lastSave = nil
+                    }
                 }
                 if !deleted.isEmpty {
                     Button {
@@ -442,6 +452,7 @@ struct MacBoardView: View {
             drafts.removeValue(forKey: draft.id)
             if let saved = repository.ideas.first(where: { $0.id == draft.id }) {
                 section = saved.projectID.map(Section.project) ?? .inbox
+                if draft.original == nil { lastSave = saved.id }
             }
             sync.refreshStatus()
             if sync.conflicts.count > earlierConflicts { showsSync = true }

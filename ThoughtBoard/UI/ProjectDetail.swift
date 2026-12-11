@@ -13,6 +13,7 @@ private struct ProjectIdeaReorder: Codable, Transferable {
 
 struct ProjectDetail: View {
     private enum RowIdentity: Hashable {
+        case header
         case active(UUID)
         case deleted(UUID)
     }
@@ -20,6 +21,7 @@ struct ProjectDetail: View {
     let project: ProjectRecord
     let repository: BoardRepository
     let capture: VoiceCaptureState?
+    @Binding var lastSave: UUID?
     let onEditIdea: (UUID) -> Void
     let onEditProject: () -> Void
     let onMoveToUnclassified: (IdeaRecord) -> Void
@@ -57,40 +59,48 @@ struct ProjectDetail: View {
         let numberColumn = indexWidth + CGFloat(max(0, String(active.count + deleted.count).count - 2)) * extraDigitWidth
 
         VStack(spacing: 0) {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    header(activeCount: active.count, deletedCount: deleted.count)
-                    ForEach(Array(active.enumerated()), id: \.element.id) { index, idea in
-                        Group {
-                            if let batchSelection {
-                                batchRow(idea, index: index + 1, numberColumn: numberColumn,
-                                         selected: batchSelection.contains(idea.id))
-                            } else {
-                                activeRow(idea, index: index + 1, numberColumn: numberColumn)
+            ScrollViewReader { scroll in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 14) {
+                        header(activeCount: active.count, deletedCount: deleted.count)
+                            .id(RowIdentity.header)
+                        ForEach(Array(active.enumerated()), id: \.element.id) { index, idea in
+                            Group {
+                                if let batchSelection {
+                                    batchRow(idea, index: index + 1, numberColumn: numberColumn,
+                                             selected: batchSelection.contains(idea.id))
+                                } else {
+                                    activeRow(idea, index: index + 1, numberColumn: numberColumn)
+                                }
+                            }
+                            .id(RowIdentity.active(idea.id))
+                        }
+                        if active.isEmpty {
+                            Text(deleted.isEmpty ? "这里还很安静。把相关的念头放进来。" : "暂时没有正在保留的念头。")
+                                .font(CosmosType.font(14)).foregroundStyle(secondary)
+                                .padding(.vertical, 18)
+                        }
+                        if !deleted.isEmpty {
+                            deletedToggle(count: deleted.count).disabled(batchSelection != nil)
+                            if showsDeleted && batchSelection == nil {
+                                ForEach(Array(deleted.enumerated()), id: \.element.id) { index, idea in
+                                    deletedRow(idea, index: active.count + index + 1, numberColumn: numberColumn)
+                                        .id(RowIdentity.deleted(idea.id))
+                                }
                             }
                         }
-                        .id(RowIdentity.active(idea.id))
                     }
-                    if active.isEmpty {
-                        Text(deleted.isEmpty ? "这里还很安静。把相关的念头放进来。" : "暂时没有正在保留的念头。")
-                            .font(CosmosType.font(14)).foregroundStyle(secondary)
-                            .padding(.vertical, 18)
-                    }
-                    if !deleted.isEmpty {
-                        deletedToggle(count: deleted.count).disabled(batchSelection != nil)
-                        if showsDeleted && batchSelection == nil {
-                            ForEach(Array(deleted.enumerated()), id: \.element.id) { index, idea in
-                                deletedRow(idea, index: active.count + index + 1, numberColumn: numberColumn)
-                                    .id(RowIdentity.deleted(idea.id))
-                            }
-                        }
-                    }
+                    .padding(.horizontal, 22)
+                    .padding(.bottom, 15)
                 }
-                .padding(.horizontal, 22)
-                .padding(.bottom, 15)
+                .scrollDismissesKeyboard(.interactively)
+                .scrollIndicators(.hidden)
+                .onChange(of: dockExpanded ? nil : lastSave, initial: true) { _, id in
+                    guard let id, active.contains(where: { $0.id == id }) else { return }
+                    scroll.scrollTo(RowIdentity.header, anchor: .top)
+                    lastSave = nil
+                }
             }
-            .scrollDismissesKeyboard(.interactively)
-            .scrollIndicators(.hidden)
             if let notice, !dockExpanded {
                 QuietNotice(text: notice.text, actionLabel: notice.actionLabel, action: notice.action)
             }

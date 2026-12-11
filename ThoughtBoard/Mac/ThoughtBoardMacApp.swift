@@ -72,9 +72,9 @@ struct ThoughtBoardMacApp: App {
         let study = try repository.createProject(name: "书房改造", colorToken: "terracotta")
         let walk = try repository.createProject(name: "散步笔记", colorToken: "sage")
         _ = try repository.createProject(name: "周末清单", colorToken: "slate")
+        try repository.createIdea(text: "台灯选暖一点的\n傍晚只开一盏台灯，桌面亮就够了。", source: .typed, projectID: study.id)
         try repository.createIdea(text: "窗边留一块写字的地方\n\n下午的光从左边照进来。把书桌往窗边挪一点，空出伸手就能翻书的位置。",
                                   source: .speech, projectID: study.id)
-        try repository.createIdea(text: "台灯选暖一点的\n傍晚只开一盏台灯，桌面亮就够了。", source: .typed, projectID: study.id)
         let removed = try repository.createIdea(text: "旧椅子先收起来", source: .typed, projectID: study.id)
         try repository.softDeleteIdea(removed.id)
         try repository.createIdea(text: "绕河边走回去", source: .typed, projectID: walk.id)

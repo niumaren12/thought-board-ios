@@ -21,11 +21,53 @@ final class BoardSyncTests: XCTestCase {
 
         try mac.updateIdea(initial.id, text: "第一段\nMac 续写", projectID: project.id)
         let second = try mac.createIdea(text: "Mac 新念头", source: .typed, projectID: project.id)
-        try mac.reorderIdeas([second.id, initial.id], in: project.id)
+        XCTAssertNotNil(try mac.reorderIdeas([initial.id, second.id], in: project.id))
         try exchange(phone, mac)
         XCTAssertEqual(phone.syncSnapshot, mac.syncSnapshot)
-        XCTAssertEqual(phone.activeIdeas(in: project.id).map(\.id), [second.id, initial.id])
-        XCTAssertEqual(phone.activeIdeas(in: project.id).last?.text, "第一段\nMac 续写")
+        XCTAssertEqual(phone.activeIdeas(in: project.id).map(\.id), [initial.id, second.id])
+        XCTAssertEqual(phone.activeIdeas(in: project.id).first?.text, "第一段\nMac 续写")
+    }
+
+    /// 手机新增项目念头时不写旧槽位，Mac 可同时重排旧念头，合并后两端顺序一致。
+    func testPhonePrependsWhileMacReordersWithoutConflicts() throws {
+        let phone = try repository()
+        let mac = try repository()
+        let project = try phone.createProject(name: "共同项目", colorToken: "sage")
+        let first = try phone.createIdea(text: "原第一条", source: .typed, projectID: project.id)
+        let second = try phone.createIdea(text: "原第二条", source: .typed, projectID: project.id)
+        try exchange(phone, mac)
+
+        let fresh = try phone.createIdea(text: "手机新增", source: .typed, projectID: project.id)
+        XCTAssertEqual(phone.activeIdeas(in: project.id), [fresh, second, first])
+        XCTAssertNotNil(try mac.reorderIdeas([first.id, second.id], in: project.id))
+        let reordered = mac.activeIdeas(in: project.id)
+        let request = try phone.preparePhoneSync()
+        let reply = try mac.acceptPhoneSync(request)
+        XCTAssertTrue(reply.conflicts.isEmpty)
+        try phone.applyPhoneSync(reply, for: request)
+        XCTAssertEqual(phone.activeIdeas(in: project.id), [fresh] + reordered)
+        XCTAssertEqual(phone.syncSnapshot, mac.syncSnapshot)
+    }
+
+    /// 两端离线新建可能分配同样的槽位，仍然保留两条并得出一致的顺序。
+    func testIndependentNewIdeasWithSameSlotMergeWithoutConflicts() throws {
+        let phone = try repository()
+        let mac = try repository()
+        let existing = try phone.createIdea(text: "共同旧念头", source: .typed, projectID: nil)
+        try exchange(phone, mac)
+        let mobile = try phone.createIdea(text: "手机新增", source: .typed, projectID: nil)
+        let desktop = try mac.createIdea(text: "Mac 新增", source: .typed, projectID: nil)
+        XCTAssertEqual(mobile.sortIndex, desktop.sortIndex)
+
+        let request = try phone.preparePhoneSync()
+        let reply = try mac.acceptPhoneSync(request)
+        XCTAssertTrue(reply.conflicts.isEmpty)
+        try phone.applyPhoneSync(reply, for: request)
+        let order = phone.activeIdeas(in: nil)
+        XCTAssertEqual(order, mac.activeIdeas(in: nil))
+        XCTAssertEqual(Set(order.prefix(2).map(\.id)), [desktop.id, mobile.id])
+        XCTAssertGreaterThanOrEqual(order[0].createdAt, order[1].createdAt)
+        XCTAssertEqual(order.last, existing)
     }
 
     /// 两边都是旧库时先报冲突，绝不能静默合并、覆盖或清空。

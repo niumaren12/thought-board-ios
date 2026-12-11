@@ -8,11 +8,13 @@ final class QuickCaptureStoreTests: XCTestCase {
     func testSavesTypedThoughtWithOriginalIDAndCurrentTime() throws {
         try withStore { url in
             let id = UUID()
+            let existing = try BoardRepository(container: BoardRepository.makeContainer(storeURL: url))
+                .createIdea(text: "先在 App 里记下", source: .typed, projectID: nil)
             let before = Date()
             let text = "  手机里想到的事  "
             let saved = try QuickCaptureStore.saveText(text, id: id, storeURL: url)
             let board = try BoardRepository(container: BoardRepository.makeContainer(storeURL: url))
-            XCTAssertEqual(board.activeIdeas(in: nil), [saved])
+            XCTAssertEqual(board.activeIdeas(in: nil), [saved, existing])
             XCTAssertEqual(saved.id, id)
             XCTAssertEqual(saved.text, text)
             XCTAssertEqual(saved.source, .typed)
@@ -41,7 +43,10 @@ final class QuickCaptureStoreTests: XCTestCase {
             XCTAssertEqual(try QuickCaptureStore.saveText("重复文字", id: id, storeURL: url), first)
             let second = try QuickCaptureStore.saveText("重复文字", id: UUID(), storeURL: url)
             let board = try BoardRepository(container: BoardRepository.makeContainer(storeURL: url))
-            XCTAssertEqual(Set(board.ideas.map(\.id)), [first.id, second.id])
+            XCTAssertEqual(board.activeIdeas(in: nil), [second, first])
+            XCTAssertEqual(try QuickCaptureStore.saveText("重试首条", id: id, storeURL: url), first)
+            try board.reload()
+            XCTAssertEqual(board.activeIdeas(in: nil), [second, first])
         }
     }
 

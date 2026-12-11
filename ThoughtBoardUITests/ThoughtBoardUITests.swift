@@ -2,6 +2,46 @@ import XCTest
 
 final class ThoughtBoardUITests: XCTestCase {
 
+    /// 从长列表第二屏发送两条念头，当前页自动显示新念头，第二条在第一条上面。
+    func testNewIdeasAppearAtTopWithoutScrollingAfterSave() {
+        continueAfterFailure = false
+        let app = launchList(sample: "home-long")
+        let homeScroll = app.scrollViews["home-ideas"]
+        let previousFirst = app.buttons["第01条，未归类念头 01"]
+        XCTAssertTrue(previousFirst.waitForExistence(timeout: 6))
+        homeScroll.swipeUp()
+        XCTAssertFalse(previousFirst.isHittable)
+
+        func checkTwoSaves(input: XCUIElement, prefix: String) {
+            let send = app.buttons["save-text"]
+            for suffix in [" first", " second"] {
+                XCTAssertTrue(input.waitForExistence(timeout: 5))
+                input.tap()
+                input.typeText(prefix + suffix)
+                send.tap()
+                let top = app.buttons["第01条，" + prefix + suffix]
+                let visible = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: top)
+                XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 5), .completed)
+            }
+            let earlier = app.buttons["第02条，" + prefix + " first"]
+            let latest = app.buttons["第01条，" + prefix + " second"]
+            XCTAssertTrue(earlier.isHittable)
+            XCTAssertLessThan(latest.frame.midY, earlier.frame.midY)
+        }
+        checkTwoSaves(input: app.textViews["idea-input"], prefix: "new inbox note")
+        capture("新增置顶-首页", in: app)
+
+        relaunch(app, sample: "long-project")
+        openHomeDrawer(app)
+        named(drawerProjects(app), "书房").tap()
+        let oldProjectFirst = app.buttons["第01条，位置测试 01"]
+        XCTAssertTrue(oldProjectFirst.waitForExistence(timeout: 6))
+        app.scrollViews.firstMatch.swipeUp()
+        XCTAssertFalse(oldProjectFirst.isHittable)
+        checkTwoSaves(input: app.textViews["project-idea-input"], prefix: "new project note")
+        capture("新增置顶-项目", in: app)
+    }
+
     /// 搜索初次聚焦，显示两类空状态，打开并返回现有编辑页后保留结果。
     func testSearchIdeasOpensExistingEditorAndKeepsQuery() {
         continueAfterFailure = false
@@ -356,11 +396,8 @@ final class ThoughtBoardUITests: XCTestCase {
         input.typeText("draft while expanded")
         XCTAssertTrue(send.isEnabled)
         send.tap()
-        XCTAssertEqual(toggle.label, "收起")
-        XCTAssertFalse(homeIdeas(app).allElementsBoundByIndex.contains(where: \.isHittable))
-        toggle.tap()
         XCTAssertTrue(ideas.waitForExistence(timeout: 4))
-        XCTAssertTrue(app.buttons["第02条，draft while expanded"].isHittable)
+        XCTAssertTrue(app.buttons["第01条，draft while expanded"].isHittable)
         XCTAssertEqual(toggle.label, "展开全部，折叠 20 个")
         XCTAssertEqual(mic.frame, micFrame)
         capture("10-收起后显示新念头", in: app)
@@ -630,12 +667,12 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertFalse(app.keyboards.firstMatch.exists)
         capture("07-语音-松手保留草稿", in: app)
         send.tap()
-        let label = "第05条，" + String(repeating: sentence, count: 2)
+        let label = "第01条，" + String(repeating: sentence, count: 2)
         XCTAssertTrue(app.buttons[label].waitForExistence(timeout: 5))
         XCTAssertEqual(homeIdeas(app).count, 5)
-        XCTAssertEqual(homeIdeas(app).element(boundBy: 4).label, label)
+        XCTAssertEqual(homeIdeas(app).firstMatch.label, label)
         XCTAssertFalse(send.isEnabled)
-        capture("08-语音-显式发送后追加", in: app)
+        capture("08-语音-显式发送后置顶", in: app)
         app.terminate()
         app.launch()
         XCTAssertTrue(app.buttons[label].waitForExistence(timeout: 5))
