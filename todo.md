@@ -85,7 +85,7 @@
 - [x] 基于 P0 的 59fb90b 完成纯 Swift 主题和俏皮话模块。每天换色与俏皮话默认开启，本机保存开关与固定配色。
 - [x] 核心测试 108/108，含 Bonjour/TLS。全新检出的 iPhone 模拟器测试包、Mac Debug、iPhone SDK Release 构建成功。
 - [x] 完整界面回归 38/43 通过。5 项稳定失败与 P0 相同，波动失败和新增失败均为零。见 [P1a 阶段记录](docs/redesign-p1a.md#验证)。
-- [ ] P1a 补丁待审查。P1b 需收到第 1、2 号设计图并完成页面规则确认。
+- [x] P1a 已按用户安排完成自审。已核对第 1、2 和 7–12 号设计图。
 
 ## iPhone 界面回归基线
 
@@ -104,6 +104,12 @@
 | 阶段 A 改动后 `378591d` | 打开 | 同一配置，未单独回读硬件键盘勾选 | 34/39 | `testChineseCompositionAndEmojiOnProjectDock`<br>`testIdeaEditorKeepsOperationsAtMaximumHeight`<br>`testLongDraftFillsWritingAreaAndFollowsNewInput`<br>`testPastingLongDraftIntoProjectKeepsAllText`<br>`testUnassignedLongDraftFillsAndScrolls` |
 
 这套 UI 测试固定使用 `THOUGHT_BOARD_UI_TEST_STORE` 的测试专用数据库路径，未覆盖 P1 的迁移逻辑。迁移的验证依据是新增的 4 项核心测试与待完成的真机覆盖安装验证。P1 核心套件 60/60 通过（原有 56 项与新增 4 项）。
+
+## 界面改版 P1b
+
+- [x] 按设计稿接入首页项目标签、跨项目列表和语音快记页。详见 [阶段记录](docs/redesign-p1b-v1.md)。
+- [x] 核心 109/109，三项构建通过，完整界面回归 38/43，稳定失败 3 项，波动失败 2 项，新失败 0 项。
+- [ ] 真机检查和用户复核待完成。
 
 ## 前一阶段 · Mac 版与局域网同步
 

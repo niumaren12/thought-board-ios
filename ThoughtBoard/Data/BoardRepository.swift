@@ -209,14 +209,21 @@ final class BoardRepository {
         }
     }
 
+    /// 首页「全部」和搜索共享有效记录范围，不更改项目内的手动顺序。
+    var allActiveIdeas: [IdeaRecord] { Array(visibleIdeas) }
+
+    private var visibleIdeas: LazyFilterSequence<[IdeaRecord]> {
+        let trashed = Set(snapshot.projects.lazy.filter { $0.deletedAt != nil }.map(\.id))
+        return ideas.lazy.filter { idea in
+            idea.deletedAt == nil && !(idea.projectID.map(trashed.contains) ?? false)
+        }
+    }
+
     /// 在按创建时间倒序的快照中搜索正文，排除回收站里的念头和项目。
     func searchIdeas(_ query: String, limit: Int = .max) -> [IdeaRecord] {
         let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !keyword.isEmpty, limit > 0 else { return [] }
-        let trashedProjectIDs = Set(snapshot.projects.lazy.filter { $0.deletedAt != nil }.map(\.id))
-        let matches = ideas.lazy.filter { idea in
-            guard idea.deletedAt == nil else { return false }
-            if let projectID = idea.projectID, trashedProjectIDs.contains(projectID) { return false }
+        let matches = visibleIdeas.filter { idea in
             return idea.text.range(of: keyword, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) != nil
         }
         return Array(matches.prefix(limit))

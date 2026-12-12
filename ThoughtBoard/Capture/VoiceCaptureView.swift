@@ -33,23 +33,25 @@ struct InlineVoiceButton: View {
     let size: CGFloat
     let identifier: String
     let onPress: (VoicePressEvent) -> Void
-    @Environment(\.colorSchemeContrast) private var contrast
+    /// 输入条的深色圆比触摸区小，编辑页维持原尺寸。
+    var touchInset: CGFloat = 0
 
     var body: some View {
         let recording = capture.phase == .recording
         ZStack {
-            Circle().fill(contrast == .increased ? Cosmos.accessibleAccent : Cosmos.accent)
+            Circle().fill(Cosmos.ink)
                 .opacity(capture.phase == .finalizing ? 0.68 : 1)
             Image(systemName: recording ? "waveform" : "mic")
                 .font(.system(size: size * 0.35, weight: .medium))
                 .foregroundStyle(Cosmos.surface)
         }
+        .padding(touchInset)
         .accessibilityHidden(true)
         .overlay {
             VoicePressControl(label: capture.accessibilityRecording ? "结束本次录音" : "按住说话",
                               hint: capture.inlineStatus, identifier: identifier, onPress: onPress)
         }
-        .frame(width: size, height: size)
+        .frame(width: size + 2 * touchInset, height: size + 2 * touchInset)
     }
 }
 

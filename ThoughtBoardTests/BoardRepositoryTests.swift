@@ -44,7 +44,25 @@ final class BoardRepositoryTests: XCTestCase {
         XCTAssertEqual(store.searchIdeas("ＸＹＺ７８９"), [halfwidth])
     }
 
-    /// 软删除念头或其项目会从结果隐藏，恢复项目仍遵守念头自己的删除状态。
+    /// 全部列表跨项目按创建时间倒序，项目恢复时重新纳入。
+    @MainActor
+    func testAllActiveIdeasIncludesMultipleProjectsAndFollowsTrashAndRestore() throws {
+        let store = try BoardRepository(container: BoardRepository.makeContainer(inMemory: true))
+        let a = try store.createProject(name: "书房", colorToken: "sand")
+        let b = try store.createProject(name: "旅行", colorToken: "sand")
+        let first = try store.createIdea(text: "清单", source: .typed, projectID: a.id)
+        let second = try store.createIdea(text: "车票", source: .speech, projectID: nil)
+        let third = try store.createIdea(text: "路线", source: .typed, projectID: b.id)
+        XCTAssertEqual(store.allActiveIdeas.map(\.id), [third.id, second.id, first.id])
+        XCTAssertEqual(store.activeIdeas(in: nil).map(\.id), [second.id])
+        try store.softDeleteIdea(second.id)
+        try store.deleteProject(try XCTUnwrap(store.deletionRequest(for: b.id)))
+        XCTAssertEqual(store.allActiveIdeas.map(\.id), [first.id])
+        try store.restoreProject(b.id)
+        XCTAssertEqual(store.allActiveIdeas.map(\.id), [third.id, first.id])
+    }
+
+    /// 删除和恢复项目只改变搜索范围，不恢复已删除的念头。
     @MainActor
     func testSearchIdeasExcludesTrashedIdeasAndProjects() throws {
         let store = try BoardRepository(container: BoardRepository.makeContainer(inMemory: true))

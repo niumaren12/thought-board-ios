@@ -11,17 +11,17 @@ func ideaTimeLabel(_ date: Date) -> String {
 }
 
 enum Cosmos {
-    static let canvas = color(0xF7F4EF)
-    static let surface = color(0xFFFDF9)
-    static let ink = color(0x36312D)
-    static let secondary = color(0x8C827A)
-    static let placeholder = color(0x958A80)
-    static let line = color(0xE9E1D7)
-    static let thoughtStroke = color(0xE3D9CD)
+    static let canvas = color(0xF5F4FC)
+    static let surface = color(0xFFFFFF)
+    static let ink = color(0x1F1F24)
+    static let secondary = color(0x6B6B73)
+    static let placeholder = color(0x6B6B73)
+    static let line = color(0xE6E5EC)
+    static let thoughtStroke = color(0xD9D8E0)
     static let accent = color(0xA66A4D)
     static let clayInk = color(0x574237)
     static let sandInk = color(0x625043)
-    static let danger = color(0x9B5E49)
+    static let danger = color(0xB4452F)
     static let deletedSurface = color(0xF0ECE6)
     static let deletedNumber = color(0xA69B91)
     static let accessibleInk = color(0x746A61)
@@ -42,7 +42,7 @@ enum Cosmos {
         case "taupe": color(0xB8A898)
         case "sage": color(0x8E9B90)
         case "slate": color(0x7A8B99)
-        case "sand": color(0xE3D9CD)
+        case "sand": color(0xD9D8E0)
         default: color(0xD3BDAA)
         }
     }
@@ -86,7 +86,7 @@ struct RoundControl: View {
     private var background: Color {
         guard filled else { return Cosmos.surface }
         guard enabled else { return Cosmos.deletedNumber }
-        return contrast == .increased ? Cosmos.accessibleAccent : Cosmos.accent
+        return Cosmos.ink
     }
 
     var body: some View {
@@ -96,6 +96,7 @@ struct RoundControl: View {
                 .foregroundStyle(filled ? Cosmos.surface : Cosmos.ink)
                 .frame(width: size, height: size)
                 .background(background, in: Circle())
+                .shadow(color: .black.opacity(0.05), radius: 3, y: 1)
                 .frame(minWidth: expands ? 44 : size, minHeight: expands ? 44 : size)
                 .contentShape(Rectangle())
         }
@@ -113,24 +114,22 @@ struct InputDock: View {
     var onExpanded: (Bool) -> Void = { _ in }
     var onContentsChanged: (Bool) -> Void = { _ in }
     var inputIdentifier = "idea-input"
-    var microphoneSize: CGFloat = 56
+    var alwaysShowsSend = true
     var horizontalInset: CGFloat = 22
 
     @State private var focused = false
     @State private var viewport = DockViewport()
-    @State private var quickStatusHeight: CGFloat = 44
     @State private var editor = DockEditorHandle()
     @ScaledMetric(relativeTo: .body) private var fontSize: CGFloat = 14
     @ScaledMetric(relativeTo: .body) private var lineHeight: CGFloat = 22
     @Environment(\.colorSchemeContrast) private var contrast
 
-    private var singleRowHeight: CGFloat { microphoneSize }
+    private let singleRowHeight: CGFloat = 56
     private let verticalInset: CGFloat = 34
     private var outerInset: CGFloat { focused ? 0 : 6 }
     // 上限来自父视图提供的实际写作区，录音时与键盘显示时使用相同的边界规则。
     private var heightLimit: CGFloat {
-        let statusSpace = capture.isQuickCapture ? quickStatusHeight + 4 : 0
-        return max(singleRowHeight, maximumHeight - 2 * outerInset - statusSpace)
+        return max(singleRowHeight, maximumHeight - 2 * outerInset)
     }
     private var editorHeight: CGFloat { min(max(lineHeight, viewport.contentHeight), heightLimit - verticalInset) }
     private var fieldHeight: CGFloat { max(singleRowHeight, editorHeight + verticalInset) }
@@ -144,27 +143,7 @@ struct InputDock: View {
     private var canSend: Bool { !capture.isCapturing && (viewport.hasText || capture.canSave) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if capture.isQuickCapture {
-                quickVoiceStatus
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { quickStatusHeight = $0 }
-            }
-            HStack(alignment: .bottom, spacing: 12) {
-                writingSurface
-                if capture.isQuickCapture {
-                    Button("结束", action: capture.endQuickCapture)
-                        .font(CosmosType.font(13, medium: true))
-                        .frame(width: microphoneSize, height: microphoneSize)
-                        .foregroundStyle(Cosmos.surface)
-                        .background(Cosmos.accessibleAccent, in: Circle())
-                        .buttonStyle(.plain)
-                        .disabled(capture.phase == .finalizing)
-                        .accessibilityIdentifier("voice-quick-stop")
-                } else {
-                    InlineVoiceButton(capture: capture, size: microphoneSize, identifier: "capture-voice", onPress: press)
-                }
-            }
-        }
+        writingSurface
         .padding(.horizontal, horizontalInset)
         .padding(.vertical, outerInset)
         .overlay(alignment: .topTrailing) {
@@ -187,31 +166,8 @@ struct InputDock: View {
         }
     }
 
-    private var quickVoiceStatus: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "waveform").foregroundStyle(Cosmos.accessibleAccent)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(capture.phase == .recording ? "正在听" : (capture.inlineStatus ?? "准备收音…"))
-                    .font(CosmosType.font(13, medium: true))
-                    .accessibilityIdentifier("voice-quick-status")
-                if let notice = capture.notice, capture.phase == .recording {
-                    Text(notice).font(CosmosType.font(12)).foregroundStyle(secondary)
-                }
-            }
-            Spacer(minLength: 4)
-            Button("取消", action: capture.cancelQuickCapture)
-                .font(CosmosType.font(13))
-                .foregroundStyle(Cosmos.accessibleInk)
-                .frame(minWidth: 44, minHeight: 44)
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("voice-quick-cancel")
-        }
-        .padding(.horizontal, 12)
-        .background(Cosmos.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 16))
-    }
-
     private var writingSurface: some View {
+        let offersSend = !capture.isQuickCapture && (alwaysShowsSend || focused || viewport.containsCharacters || canSend)
         let topInset = fillsWritingArea ? 24 : (fieldHeight - editorHeight) / 2
         let outline = RoundedRectangle(cornerRadius: fillsWritingArea ? 24 : 30)
         return ZStack(alignment: .bottomTrailing) {
@@ -223,7 +179,7 @@ struct InputDock: View {
                                identifier: inputIdentifier)
                     .frame(height: editorHeight)
                     .padding(.leading, 21)
-                    .padding(.trailing, 54)
+                    .padding(.trailing, offersSend ? 104 : 58)
                     .padding(.top, topInset)
                 if capture.draft.text.isEmpty, !focused {
                     Text(placeholder)
@@ -231,7 +187,7 @@ struct InputDock: View {
                         .foregroundStyle(contrast == .increased ? Cosmos.accessibleInk : Cosmos.placeholder)
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                        .padding(.leading, 21).padding(.trailing, 54)
+                        .padding(.leading, 21).padding(.trailing, offersSend ? 104 : 58)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
@@ -250,10 +206,14 @@ struct InputDock: View {
             .contentShape(outline)
             .onTapGesture { if !capture.isCapturing { editor.beginEditing() } }
 
-            RoundControl(icon: "arrow.up", label: "保存文字", filled: true, size: 44, action: send)
-                .disabled(!canSend)
-                .padding(6)
-                .accessibilityIdentifier("save-text")
+            HStack(spacing: 0) {
+                if offersSend {
+                    RoundControl(icon: "arrow.up", label: "保存文字", filled: true, size: 44, action: send)
+                        .disabled(!canSend)
+                        .accessibilityIdentifier("save-text")
+                }
+                InlineVoiceButton(capture: capture, size: 44, identifier: "capture-voice", onPress: press, touchInset: 6)
+            }
         }
         .frame(minWidth: 0, maxWidth: .infinity)
         .frame(height: fieldHeight, alignment: .topLeading)
@@ -632,19 +592,19 @@ struct QuietNotice: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Text(text).font(CosmosType.font(13)).foregroundStyle(Cosmos.ink)
+            Text(text).font(.footnote).foregroundStyle(.white)
             if let actionLabel, let action {
-                Button(actionLabel, action: action)
-                    .font(CosmosType.font(13, medium: true))
-                    .foregroundStyle(Cosmos.accent)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .buttonStyle(.plain)
+                Button(action: action) {
+                    Text(actionLabel).font(.footnote.bold()).underline()
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }
+                .foregroundStyle(.white)
+                .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, action == nil ? 8 : 0)
-        .background(Cosmos.surface, in: Capsule())
-        .overlay(Capsule().strokeBorder(Cosmos.line))
+        .padding(.horizontal, 16)
+        .padding(.vertical, action == nil ? 9 : 0)
+        .background(Cosmos.ink, in: RoundedRectangle(cornerRadius: 22))
         .padding(.horizontal, 22)
     }
 }

@@ -6,6 +6,7 @@ final class ThoughtBoardUITests: XCTestCase {
     func testNewIdeasAppearAtTopWithoutScrollingAfterSave() {
         continueAfterFailure = false
         let app = launchList(sample: "home-long")
+        selectUnassigned(app)
         let homeScroll = app.scrollViews["home-ideas"]
         let previousFirst = app.buttons["第01条，未归类念头 01"]
         XCTAssertTrue(previousFirst.waitForExistence(timeout: 6))
@@ -16,7 +17,9 @@ final class ThoughtBoardUITests: XCTestCase {
             let send = app.buttons["save-text"]
             for suffix in [" first", " second"] {
                 XCTAssertTrue(input.waitForExistence(timeout: 5))
+                XCTAssertTrue(input.wait(for: \.isHittable, toEqual: true, timeout: 6))
                 input.tap()
+                XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
                 input.typeText(prefix + suffix)
                 send.tap()
                 let top = app.buttons["第01条，" + prefix + suffix]
@@ -157,8 +160,8 @@ final class ThoughtBoardUITests: XCTestCase {
         app.open(voiceURL)
         XCTAssertTrue(listening.waitForExistence(timeout: 5))
         XCTAssertEqual(listening.label, "正在听")
-        XCTAssertTrue(waitForQuickText("今天去超市回来买杯咖啡", in: input))
-        XCTAssertFalse(app.buttons["save-text"].isEnabled)
+        XCTAssertTrue(app.staticTexts["voice-transcript"].wait(for: \.label, toEqual: "今天去超市回来买杯咖啡", timeout: 6))
+        XCTAssertFalse(app.buttons["save-text"].exists)
         capture("P2-语音快记录音中", in: app)
         let stop = app.buttons["voice-quick-stop"]
         XCTAssertTrue(stop.isHittable)
@@ -168,7 +171,7 @@ final class ThoughtBoardUITests: XCTestCase {
 
         app.open(voiceURL)
         XCTAssertTrue(listening.waitForExistence(timeout: 5))
-        XCTAssertTrue(waitForQuickText("今天去超市回来买杯咖啡今天去超市回来买杯咖啡", in: input))
+        XCTAssertTrue(app.staticTexts["voice-transcript"].wait(for: \.label, toEqual: "今天去超市回来买杯咖啡今天去超市回来买杯咖啡", timeout: 6))
         app.buttons["voice-quick-cancel"].tap()
         XCTAssertTrue(waitForQuickText("今天去超市回来买杯咖啡", in: input))
         XCTAssertEqual(homeIdeas(app).count, 0)
@@ -182,7 +185,7 @@ final class ThoughtBoardUITests: XCTestCase {
         let input = app.textViews["idea-input"]
         app.open(voiceURL)
         XCTAssertTrue(app.staticTexts["voice-quick-status"].waitForExistence(timeout: 5))
-        XCTAssertTrue(waitForQuickText("今天去超市回来买杯咖啡", in: input))
+        XCTAssertTrue(app.staticTexts["voice-transcript"].wait(for: \.label, toEqual: "今天去超市回来买杯咖啡", timeout: 6))
         XCUIDevice.shared.press(.home)
         app.activate()
         XCTAssertTrue(app.buttons["capture-voice"].waitForExistence(timeout: 5))
@@ -205,7 +208,7 @@ final class ThoughtBoardUITests: XCTestCase {
         let existing = "今天去超市回来买杯咖啡"
 
         app.open(voiceURL)
-        XCTAssertTrue(waitForQuickText(existing, in: input))
+        XCTAssertTrue(app.staticTexts["voice-transcript"].wait(for: \.label, toEqual: existing, timeout: 6))
         app.buttons["voice-quick-stop"].tap()
         XCTAssertTrue(app.buttons["save-text"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
         app.launchEnvironment["THOUGHT_BOARD_UI_TEST_VOICE"] = "setup-unavailable"
@@ -249,13 +252,10 @@ final class ThoughtBoardUITests: XCTestCase {
         let send = app.buttons["save-text"]
         XCTAssertTrue(greeting.waitForExistence(timeout: 6))
         XCTAssertTrue(mic.waitForExistence(timeout: 4))
-        XCTAssertEqual(greeting.label, "今天脑子又冒什么泡？")
-        XCTAssertEqual(greeting.frame.midX, app.frame.midX, accuracy: 0.5)
-        XCTAssertEqual(mic.frame.width, 58, accuracy: 0.5)
-        XCTAssertEqual(mic.frame.height, 58, accuracy: 0.5)
-        XCTAssertGreaterThanOrEqual(send.frame.width, 44)
-        XCTAssertGreaterThanOrEqual(send.frame.height, 44)
-        XCTAssertFalse(send.isEnabled)
+        XCTAssertFalse(greeting.label.isEmpty)
+        XCTAssertGreaterThanOrEqual(mic.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(mic.frame.height, 44)
+        XCTAssertFalse(send.exists)
         XCTAssertTrue(app.textViews["idea-input"].exists)
         XCTAssertTrue(app.buttons["home-new-project"].isHittable)
         XCTAssertFalse(app.buttons["new-project"].exists)
@@ -269,22 +269,17 @@ final class ThoughtBoardUITests: XCTestCase {
         relaunch(app, sample: "home-notes")
         let first = homeIdeas(app).firstMatch
         XCTAssertTrue(first.waitForExistence(timeout: 6))
-        XCTAssertEqual(homeIdeas(app).count, 4)
+        XCTAssertTrue(app.buttons["home-all"].isSelected)
+        XCTAssertEqual(homeIdeas(app).count, 9)
+        XCTAssertEqual(first.label, "第01条，给家里买束花")
         let projects = homeProjects(app)
-        XCTAssertEqual(projects.allElementsBoundByIndex.map(\.label), ["周日计划", "旅行准备", "书房", "日常"])
-        let create = app.buttons["home-new-project"]
-        XCTAssertGreaterThanOrEqual(create.frame.width, 44)
-        XCTAssertGreaterThanOrEqual(create.frame.height, 44)
-        XCTAssertGreaterThanOrEqual(create.frame.minY, greeting.frame.maxY)
-        XCTAssertEqual(projects.element(boundBy: 1).frame.minX - projects.firstMatch.frame.maxX, 10, accuracy: 1)
-        XCTAssertEqual(projects.element(boundBy: 2).frame.minY - projects.firstMatch.frame.maxY, 10, accuracy: 1)
-        XCTAssertEqual(projects.firstMatch.frame.minX, 20, accuracy: 1)
-        XCTAssertEqual(projects.element(boundBy: 1).frame.maxX, app.frame.maxX - 20, accuracy: 1)
-        XCTAssertGreaterThan(app.staticTexts["home-unassigned-heading"].frame.minY, projects.element(boundBy: 2).frame.maxY)
-        XCTAssertEqual(first.frame.minX, 20, accuracy: 1)
-        XCTAssertEqual(first.frame.maxX, app.frame.maxX - 20, accuracy: 1)
-        XCTAssertEqual(homeIdeas(app).element(boundBy: 1).frame.minY - first.frame.maxY, 12, accuracy: 1)
+        XCTAssertEqual(projects.allElementsBoundByIndex.map(\.label), ["周日计划", "旅行准备", "书房", "日常", "周末"])
+        XCTAssertEqual(first.frame.minX, 22, accuracy: 1)
+        XCTAssertEqual(first.frame.maxX, app.frame.maxX - 22, accuracy: 1)
+        XCTAssertEqual(homeIdeas(app).element(boundBy: 1).frame.minY - first.frame.maxY, 10, accuracy: 1)
         capture("02-首页正常态", in: app)
+        selectUnassigned(app)
+        XCTAssertEqual(homeIdeas(app).count, 4)
         let second = homeIdeas(app).element(boundBy: 1)
         let secondLabel = second.label
         first.swipeLeft()
@@ -321,6 +316,8 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertEqual(homeIdeas(app).count, 3)
 
         relaunch(app, sample: "home-long")
+        selectUnassigned(app)
+        revealTab(app, "书房")
         let list = app.scrollViews["home-ideas"]
         XCTAssertTrue(list.waitForExistence(timeout: 5))
         let fixedProject = named(homeProjects(app), "书房")
@@ -335,81 +332,66 @@ final class ThoughtBoardUITests: XCTestCase {
         capture("05-首页长列表末卡", in: app)
     }
 
-    /// 折叠数量、短列表、大列表、右侧滑块及展开时的输入栏。
+    /// 横滑到末尾的项目和新建入口，输入栏始终可用。
     func testHomeProjectsExpandAndScrollWithInputDock() {
         continueAfterFailure = false
         let app = launchList(sample: "home-notes")
-        let toggle = app.buttons["home-toggle-projects"]
-        let ideas = app.scrollViews["home-ideas"]
-        let projects = app.scrollViews["home-all-projects"]
-        let thumb = app.descendants(matching: .any)["home-project-scroll-thumb"]
-        let send = app.buttons["save-text"]
         let input = app.textViews["idea-input"]
         let mic = app.buttons["capture-voice"]
-        XCTAssertTrue(toggle.waitForExistence(timeout: 6))
-        XCTAssertEqual(toggle.label, "展开全部，折叠 1 个")
-        toggle.tap()
-        XCTAssertEqual(toggle.label, "收起")
-        XCTAssertFalse(app.staticTexts["其余项目"].exists)
-        XCTAssertTrue(named(homeProjects(app), "周末").isHittable)
-        XCTAssertFalse(thumb.exists)
-        XCTAssertFalse(homeIdeas(app).allElementsBoundByIndex.contains(where: \.isHittable))
-        XCTAssertTrue(input.isHittable)
-        capture("06-五项目展开无滑块", in: app)
-
+        revealTab(app, "周末")
+        named(homeProjects(app), "周末").tap()
+        XCTAssertTrue(app.staticTexts["project-count"].waitForExistence(timeout: 5))
         relaunch(app, sample: "home-many-projects")
-        XCTAssertTrue(toggle.waitForExistence(timeout: 6))
-        XCTAssertEqual(toggle.label, "展开全部，折叠 20 个")
+        XCTAssertTrue(mic.waitForExistence(timeout: 6))
         let micFrame = mic.frame
-        capture("07-二十四项目折叠", in: app)
-        toggle.tap()
-        XCTAssertTrue(projects.waitForExistence(timeout: 4))
-        XCTAssertEqual(toggle.label, "收起")
-        XCTAssertTrue(thumb.waitForExistence(timeout: 4))
-        XCTAssertEqual(thumb.value as? String, "0%")
-        XCTAssertGreaterThan(thumb.frame.minX, named(homeProjects(app), "旅行准备").frame.maxX)
-        XCTAssertFalse(homeIdeas(app).allElementsBoundByIndex.contains(where: \.isHittable))
+        XCTAssertEqual(homeProjects(app).count, 24)
+        let create = app.buttons["home-new-project"]
+        revealTab(app, element: create)
+        XCTAssertTrue(create.isHittable)
+        XCTAssertGreaterThanOrEqual(create.frame.width, 44)
+        XCTAssertTrue(named(homeProjects(app), "晚间阅读").isHittable)
+        XCTAssertEqual(mic.frame, micFrame)
         XCTAssertTrue(input.isHittable)
-        XCTAssertTrue(mic.isHittable)
-        XCTAssertEqual(mic.frame, micFrame)
-        let first = named(homeProjects(app), "周日计划")
-        let last = named(homeProjects(app), "晚间阅读")
-        XCTAssertTrue(first.isHittable)
-        XCTAssertFalse(last.isHittable)
-        capture("08-全部项目展开顶部", in: app)
-        projects.swipeUp()
-        XCTAssertFalse(first.isHittable)
-        let nearTop = thumb.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.01))
-        let nearBottom = thumb.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.99))
-        nearBottom.press(forDuration: 0.05, thenDragTo: nearTop)
-        XCTAssertTrue(first.isHittable)
-        XCTAssertEqual(thumb.value as? String, "0%")
-        nearTop.press(forDuration: 0.05, thenDragTo: nearBottom)
-        XCTAssertFalse(first.isHittable)
-        XCTAssertTrue(last.isHittable)
-        XCTAssertEqual(thumb.value as? String, "100%")
-        XCTAssertLessThan(last.frame.maxY, mic.frame.minY)
-        XCTAssertEqual(mic.frame, micFrame)
-        capture("09-拖滑块到全部项目底部", in: app)
-
+        capture("09-横向项目标签末尾", in: app)
         input.tap()
         input.typeText("draft while expanded")
-        XCTAssertTrue(send.isEnabled)
-        send.tap()
-        XCTAssertTrue(ideas.waitForExistence(timeout: 4))
+        app.buttons["save-text"].tap()
+        XCTAssertTrue(app.buttons["第01条，draft while expanded"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["第01条，draft while expanded"].isHittable)
-        XCTAssertEqual(toggle.label, "展开全部，折叠 20 个")
-        XCTAssertEqual(mic.frame, micFrame)
-        capture("10-收起后显示新念头", in: app)
+    }
+
+    private func selectUnassigned(_ app: XCUIApplication) {
+        let button = app.buttons["home-unassigned-heading"]
+        XCTAssertTrue(button.waitForExistence(timeout: 6))
+        button.tap()
+        XCTAssertTrue(button.isSelected)
+    }
+
+    private func revealTab(_ app: XCUIApplication, _ title: String) {
+        revealTab(app, element: named(homeProjects(app), title))
+    }
+
+    /// XCUITest 查询屏幕外按钮的可点性会抛错。先按可见范围滚动，再实际验证点击。
+    private func revealTab(_ app: XCUIApplication, element: XCUIElement) {
+        let tabs = app.scrollViews["home-all-projects"]
+        XCTAssertTrue(tabs.waitForExistence(timeout: 6))
+        XCTAssertTrue(element.waitForExistence(timeout: 5))
+        let visible = tabs.frame.insetBy(dx: 12, dy: 0)
+        for _ in 0..<18 {
+            let center = element.frame.midX
+            if center >= visible.minX && center <= visible.maxX { break }
+            if center < visible.minX { tabs.swipeRight(velocity: .slow) }
+            else { tabs.swipeLeft(velocity: .slow) }
+        }
+        XCTAssertTrue(visible.contains(CGPoint(x: element.frame.midX, y: element.frame.midY)))
+        XCTAssertTrue(element.isHittable)
     }
 
     /// 长按切换手动置顶，首项和钉图标在同一份隔离数据库重开后保持。
     func testHomeProjectPinAndUnpin() {
         continueAfterFailure = false
         let app = launchList(sample: "home-notes")
-        let toggle = app.buttons["home-toggle-projects"]
-        XCTAssertTrue(toggle.waitForExistence(timeout: 6))
-        toggle.tap()
+        revealTab(app, "周末")
         let weekend = named(homeProjects(app), "周末")
         XCTAssertTrue(weekend.isHittable)
         weekend.press(forDuration: 0.9)
@@ -417,15 +399,13 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertTrue(pin.waitForExistence(timeout: 4))
         let remove = app.buttons["home-project-delete"]
         XCTAssertTrue(remove.isHittable)
-        XCTAssertEqual(pin.frame.width + remove.frame.width, weekend.frame.width, accuracy: 1)
-        XCTAssertLessThanOrEqual(pin.frame.height, weekend.frame.height)
+        XCTAssertGreaterThanOrEqual(pin.frame.width, 44)
         XCTAssertGreaterThanOrEqual(pin.frame.height, 44)
         XCTAssertGreaterThanOrEqual(remove.frame.width, 44)
-        capture("11a-展开项目卡片菜单与卡片等宽", in: app)
+        capture("11a-标签长按菜单", in: app)
         pin.tap()
         XCTAssertEqual(homeProjects(app).firstMatch.label, "周末")
-        toggle.tap()
-        capture("11-折叠态手动置顶", in: app)
+        capture("11-项目标签手动置顶", in: app)
         app.terminate()
         app.launch()
         XCTAssertTrue(homeProjects(app).firstMatch.waitForExistence(timeout: 6))
@@ -436,13 +416,14 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertEqual(unpin.label, "取消置顶")
         unpin.tap()
         XCTAssertEqual(homeProjects(app).firstMatch.label, "周日计划")
-        XCTAssertFalse(weekend.exists)
+        XCTAssertTrue(weekend.exists)
+        revealTab(app, "旅行准备")
 
         let travel = named(homeProjects(app), "旅行准备")
         travel.press(forDuration: 0.8)
         let removeProject = app.buttons["home-project-delete"]
         XCTAssertTrue(removeProject.waitForExistence(timeout: 4))
-        capture("11b-折叠卡片长按菜单", in: app)
+        capture("11b-项目标签长按菜单", in: app)
         removeProject.tap()
         let alert = app.alerts["删除项目？"]
         XCTAssertTrue(alert.waitForExistence(timeout: 4))
@@ -456,13 +437,15 @@ final class ThoughtBoardUITests: XCTestCase {
     func testHomeDragAndSwipeClassify() {
         continueAfterFailure = false
         let app = launchList(sample: "home-notes")
+        selectUnassigned(app)
+        revealTab(app, "书房")
         let projects = homeProjects(app)
         let study = named(projects, "书房")
         let first = homeIdeas(app).firstMatch
         XCTAssertTrue(first.waitForExistence(timeout: 6))
         XCTAssertEqual(study.value as? String, "3 个念头")
         XCTAssertEqual(homeIdeas(app).count, 4)
-        capture("拖放01-初始双列及未归类", in: app)
+        capture("拖放01-横向标签及未归类", in: app)
 
         let sourceLabel = first.label
         first.coordinate(withNormalizedOffset: CGVector(dx: 0.40, dy: 0.5))
@@ -477,7 +460,7 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertEqual(homeIdeas(app).count, 3)
         capture("拖放02-书房计数增加并排第一", in: app)
 
-        XCTAssertFalse(named(projects, "周末").exists)
+        XCTAssertTrue(named(projects, "周末").exists)
         homeIdeas(app).firstMatch.swipeRight()
         let classify = app.buttons["home-swipe-classify"]
         XCTAssertTrue(classify.waitForExistence(timeout: 4))
@@ -534,6 +517,8 @@ final class ThoughtBoardUITests: XCTestCase {
     func testHomeDragClassificationCanBeUndoneAndSurvivesRelaunch() {
         continueAfterFailure = false
         let app = launchList(sample: "home-notes")
+        selectUnassigned(app)
+        revealTab(app, "书房")
         let projects = homeProjects(app)
         let study = named(projects, "书房")
         let first = homeIdeas(app).firstMatch
@@ -554,6 +539,7 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertEqual(projects.firstMatch.label, firstProject)
         app.terminate()
         app.launch()
+        selectUnassigned(app)
         XCTAssertTrue(app.buttons[sourceLabel].waitForExistence(timeout: 6))
         XCTAssertEqual(study.value as? String, "3 个念头")
         capture("归类02-撤销并重开后念头回到未归类", in: app)
@@ -563,6 +549,8 @@ final class ThoughtBoardUITests: XCTestCase {
     func testEditingProjectTogglesUnassignedOnDone() {
         continueAfterFailure = false
         let app = launchList(sample: "home-notes")
+        selectUnassigned(app)
+        revealTab(app, "书房")
         let study = named(homeProjects(app), "书房")
         let option = named(app.buttons.matching(identifier: "idea-project-option"), "书房")
         let first = homeIdeas(app).firstMatch
@@ -642,18 +630,21 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertTrue(last.isSelected)
         app.buttons["完成"].tap()
         XCTAssertTrue(app.buttons["home-menu"].waitForExistence(timeout: 4))
+        XCTAssertTrue(note.exists)
+        selectUnassigned(app)
         XCTAssertFalse(note.exists)
     }
 
-    /// 真实按压经过模拟转写，多次松手保留同一份草稿，显式发送追加到末尾。
+    /// 真实按压经过模拟转写，多次松手保留同一份草稿，显式发送后置顶。
     func testUnassignedVoiceAppendsOnlyAfterSend() {
         continueAfterFailure = false
         let app = launchList(sample: "home-notes", voice: true)
+        selectUnassigned(app)
         let input = app.textViews["idea-input"]
         let mic = app.buttons["capture-voice"]
         let send = app.buttons["save-text"]
         XCTAssertTrue(mic.waitForExistence(timeout: 6))
-        XCTAssertFalse(send.isEnabled)
+        XCTAssertFalse(send.exists && send.isEnabled)
         XCTAssertEqual(homeIdeas(app).count, 4)
         capture("06-语音-按住前", in: app)
         let sentence = "今天去超市回来买杯咖啡"
@@ -671,12 +662,12 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertTrue(app.buttons[label].waitForExistence(timeout: 5))
         XCTAssertEqual(homeIdeas(app).count, 5)
         XCTAssertEqual(homeIdeas(app).firstMatch.label, label)
-        XCTAssertFalse(send.isEnabled)
+        XCTAssertFalse(send.exists && send.isEnabled)
         capture("08-语音-显式发送后置顶", in: app)
         app.terminate()
         app.launch()
         XCTAssertTrue(app.buttons[label].waitForExistence(timeout: 5))
-        XCTAssertFalse(send.isEnabled)
+        XCTAssertFalse(send.exists && send.isEnabled)
     }
 
     /// 首页长稿撑到菜单行下方，回看后继续编辑仍保存完整正文。
@@ -861,6 +852,8 @@ final class ThoughtBoardUITests: XCTestCase {
         capture("02-回收站空态", in: app)
         back.tap()
 
+        selectUnassigned(app)
+        revealTab(app, "书房")
         let book = named(homeProjects(app), "书房")
         XCTAssertTrue(book.waitForExistence(timeout: 5))
         book.press(forDuration: 0.8)
@@ -1247,9 +1240,21 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertEqual(idleSend.midY, idleMic.midY, accuracy: 1)
         capture("贴底-项目页-键盘收起单行", in: app)
 
+        // 模拟输入每段文字后，软件键盘可能短暂退到屏幕外。
+        // 每个取样点都要求键盘和输入栏实际可见，不能仅依赖 exists。
+        func waitForRaisedDock() {
+            let raised = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard keyboard.exists, send.isEnabled else { return false }
+                let top = keyboard.frame.minY
+                return top < idleMic.minY && mic.frame.maxY <= top && send.frame.maxY <= top
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [raised], timeout: 10), .completed)
+        }
+
         input.tap()
         XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
         input.typeText("Short")
+        waitForRaisedDock()
         XCTAssertTrue(send.isHittable)
         let singleInput = input.frame
         let singleSend = send.frame
@@ -1260,6 +1265,7 @@ final class ThoughtBoardUITests: XCTestCase {
 
         let suffix = String(repeating: "abcdefghij", count: 8)
         input.typeText(suffix)
+        waitForRaisedDock()
         XCTAssertEqual(input.frame.width, singleInput.width, accuracy: 1)
         XCTAssertGreaterThan(input.frame.height, singleInput.height)
         XCTAssertLessThan(input.frame.minY, singleInput.minY)
@@ -1277,10 +1283,7 @@ final class ThoughtBoardUITests: XCTestCase {
         capture("贴底-项目页-键盘弹出多行", in: app)
 
         mic.press(forDuration: 0.8)
-        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            keyboard.exists && send.isEnabled
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
+        waitForRaisedDock()
         XCTAssertGreaterThan(input.frame.height, singleInput.height)
         XCTAssertEqual(send.frame, singleSend)
         XCTAssertEqual(mic.frame, singleMic)

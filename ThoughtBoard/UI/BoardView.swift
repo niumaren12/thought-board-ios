@@ -26,12 +26,15 @@ struct BoardView: View {
     @State private var homeInputFocused = false
     @State private var restoreHomeKeyboardAfterSearch = false
     @State private var greetingHeight: CGFloat = 0
-    @State private var homeProjectsExpanded = false
+    @State private var unassignedOnly = false
+    @State private var appearance = BoardAppearance()
+    @ScaledMetric(relativeTo: .title) private var tabSize: CGFloat = 28
+    @ScaledMetric private var groupSize: CGFloat = 13
+    @ScaledMetric private var hintSize: CGFloat = 14
     @State private var homeCardMenu: UUID?
     @State private var homeIdeasHeaderHeight: CGFloat = 0
     @State private var lastHomeSave: UUID?
     @State private var lastProjectSave: UUID?
-    @ScaledMetric(relativeTo: .body) private var numberWidth: CGFloat = 24
     @State private var drafts: [UUID: VoiceCaptureState] = [:]
     @State private var notice: Notice?
     @State private var queuedNotices: [Notice] = []
@@ -96,7 +99,7 @@ struct BoardView: View {
                 voice?.interrupted()
             }
         }
-        .tint(Cosmos.accent)
+        .tint(appearance.accent)
         .projectDeletionAlert($pendingDeletion) { request in
             do { try deleteProject(request) }
             catch {
@@ -117,6 +120,18 @@ struct BoardView: View {
             }
             exportDocument = nil
         }
+        .environment(appearance)
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+            appearance.refresh()
+        }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            while !Task.isCancelled {
+                appearance.refresh()
+                guard let end = Calendar.current.dateInterval(of: .hour, for: .now)?.end else { return }
+                try? await Task.sleep(for: .seconds(max(1, end.timeIntervalSinceNow)))
+            }
+        }
         .task(id: notice?.id) {
             guard let id = notice?.id else { return }
             try? await Task.sleep(for: .seconds(5))
@@ -125,64 +140,57 @@ struct BoardView: View {
         }
     }
 
-    /// 菜单行始终可用。长稿需要问候行的空间时，由写作区接管。
     private var home: some View {
         VStack(spacing: 0) {
-            HStack {
-                RoundControl(icon: "line.3.horizontal", label: "打开菜单", action: openMenu)
-                    .accessibilityIdentifier("home-menu")
-                Spacer()
-                RoundControl(icon: "magnifyingglass", label: "搜索念头", action: openSearch)
+            HStack(spacing: 8) {
+                Text(appearance.date.formatted(.dateTime.month().day().weekday(.wide).locale(Locale(identifier: "zh_CN"))))
+                    .font(.subheadline).foregroundStyle(Cosmos.secondary)
+                Spacer(minLength: 0)
+                RoundControl(icon: "magnifyingglass", label: "搜索念头", size: 44, action: openSearch)
                     .accessibilityIdentifier("home-search")
                     .disabled(homeCapture?.isCapturing == true)
+                RoundControl(icon: "ellipsis", label: "打开菜单", size: 44, action: openMenu)
+                    .accessibilityIdentifier("home-menu")
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, 22)
             .padding(.top, 6)
             .background { menuSwipeSurface }
 
             GeometryReader { writingArea in
                 VStack(spacing: 0) {
                     if !homeDockExpanded {
-                        Text("今天脑子又冒什么泡？")
-                            .font(CosmosType.font(25))
-                            .foregroundStyle(Cosmos.ink)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.55)
-                            .frame(maxWidth: .infinity)
-                            .padding(.horizontal, 20)
-                            .padding(.top, 4)
-                            .padding(.bottom, 16)
+                        projectTabs
+                        Text(appearance.greeting)
+                            .font(.system(size: hintSize))
+                            .foregroundStyle(Cosmos.color(ThemeTokens.Color.secondaryText))
+                            .lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 22)
+                            .padding(.vertical, 10)
                             .background { menuSwipeSurface }
-                            .accessibilityAddTraits(.isHeader)
                             .accessibilityIdentifier("home-greeting")
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { greetingHeight = $0 }
                     }
-                    if !homeDockExpanded { homeProjectControls }
-                    if homeProjectsExpanded && !homeDockExpanded {
-                        homeAllProjects
-                    } else {
-                        homeList
-                            .opacity(homeDockExpanded ? 0 : 1)
-                            .allowsHitTesting(!homeDockExpanded)
-                            .accessibilityHidden(homeDockExpanded)
-                    }
+                    homeList
+                        .opacity(homeDockExpanded ? 0 : 1)
+                        .allowsHitTesting(!homeDockExpanded)
+                        .accessibilityHidden(homeDockExpanded)
                     if let notice, !homeDockExpanded {
                         QuietNotice(text: notice.text, actionLabel: notice.actionLabel, action: notice.action)
                     }
                     if let homeCapture {
-                        InputDock(placeholder: "写下一个念头…", capture: homeCapture, onFocus: { focused in
+                        InputDock(placeholder: appearance.placeholder, capture: homeCapture, onFocus: { focused in
                             homeInputFocused = focused
                             if focused { homeReveal = nil }
                         }, maximumHeight: writingArea.size.height - 8,
-                        upperContentHeight: greetingHeight + 44
-                            + (homeProjectsExpanded ? 0 : homeIdeasHeaderHeight) + (notice == nil ? 0 : 52),
-                        onExpanded: { homeDockExpanded = $0 }, microphoneSize: 58, horizontalInset: 20)
+                        upperContentHeight: greetingHeight + homeIdeasHeaderHeight + (notice == nil ? 0 : 52),
+                        onExpanded: { homeDockExpanded = $0 }, alwaysShowsSend: false)
                     }
                 }
             }
         }
-        .overlay(alignment: .leading) { menuSwipeSurface.frame(width: 20).accessibilityHidden(true) }
-        .background(Cosmos.canvas.ignoresSafeArea())
+        .overlay(alignment: .leading) { menuSwipeSurface.frame(width: 18).accessibilityHidden(true) }
+        .background(appearance.background.ignoresSafeArea())
         .overlayPreferenceValue(HomeCardMenuAnchor.self) { anchors in
             if let id = homeCardMenu, let anchor = anchors[id],
                let project = repository.projects.first(where: { $0.id == id }) {
@@ -191,177 +199,129 @@ struct BoardView: View {
                 }
             }
         }
-        .allowsHitTesting(!showsMenu)
-        .accessibilityHidden(showsMenu)
+        .allowsHitTesting(!showsMenu && homeCapture?.isQuickCapture != true)
+        .accessibilityHidden(showsMenu || homeCapture?.isQuickCapture == true)
         .overlay { if showsMenu { menuDrawer } }
+        .overlay {
+            if let homeCapture, homeCapture.isQuickCapture {
+                ListeningPage(capture: homeCapture)
+            }
+        }
         .toolbar(.hidden, for: .navigationBar)
         .onAppear {
             guard path.isEmpty, restoreHomeKeyboardAfterSearch else { return }
             restoreHomeKeyboardAfterSearch = false
             homeCapture?.requestKeyboard()
         }
-        .onChange(of: repository.projects.count) { _, count in
-            if count <= 4 { homeProjectsExpanded = false }
-        }
     }
 
-    /// 折叠时仅滚动念头；展开期间发送的念头会在收起后定位。
+    /// 「全部」复用快照的创建时间顺序，排除已移入回收站的项目。
     private var homeList: some View {
-        let ideas = repository.activeIdeas(in: nil)
-        let column = numberWidth * max(1, CGFloat(String(ideas.count).count) / 2)
-        return VStack(alignment: .leading, spacing: 0) {
-            if !homeDockExpanded {
-                VStack(alignment: .leading, spacing: 0) {
-                    homeProjectGrid(repository.projects.prefix(4))
-                    Text("未归类")
-                        .font(CosmosType.font(12))
-                        .foregroundStyle(Cosmos.secondary)
-                        .padding(.top, 18)
-                        .padding(.bottom, 12)
-                        .accessibilityAddTraits(.isHeader)
-                        .accessibilityIdentifier("home-unassigned-heading")
-                }
-                .padding(.horizontal, 20)
-                .background { menuSwipeSurface }
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { homeIdeasHeaderHeight = $0 }
-            }
-            GeometryReader { viewport in
-                ScrollViewReader { scroll in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 12) {
-                            ForEach(Array(ideas.enumerated()), id: \.element.id) { index, idea in
-                                ideaCard(idea, number: String(format: "%02d", index + 1), column: column)
-                                    .id(idea.id)
-                            }
-                        }
-                        .padding(.horizontal, 20)
-                        .padding(.bottom, 12)
-                        .frame(minHeight: viewport.size.height, alignment: .top)
-                        .background { menuSwipeSurface }
-                    }
-                    .scrollDismissesKeyboard(.interactively)
-                    .scrollBounceBehavior(.basedOnSize)
-                    .accessibilityIdentifier("home-ideas")
-                    .onChange(of: homeDockExpanded || homeProjectsExpanded ? nil : lastHomeSave,
-                              initial: true) { _, id in
-                        guard let id else { return }
-                        scroll.scrollTo(id, anchor: .top)
-                        lastHomeSave = nil
-                    }
-                }
-            }
-        }
-    }
-
-    /// 两个入口共用一行，左侧的数字只计折叠时隐藏的项目。
-    private var homeProjectControls: some View {
-        let hiddenCount = max(0, repository.projects.count - 4)
-        return HStack(spacing: 0) {
-            if hiddenCount > 0 {
-                Button {
-                    homeReveal = nil
-                    homeProjectsExpanded.toggle()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: homeProjectsExpanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 9, weight: .medium))
-                            .foregroundStyle(Cosmos.accent)
-                            .accessibilityHidden(true)
-                        Text(homeProjectsExpanded ? "收起" : "展开全部")
-                            .font(CosmosType.font(13))
-                            .foregroundStyle(Cosmos.accent)
-                        if !homeProjectsExpanded {
-                            Text("折叠 \(hiddenCount) 个")
-                                .font(CosmosType.font(12))
-                                .foregroundStyle(Cosmos.secondary)
+        let ideas = unassignedOnly ? repository.activeIdeas(in: nil) : repository.allActiveIdeas
+        // 按连续日期区段展示，保留未归类的历史手动顺序。
+        let today = Calendar.current.dateInterval(of: .day, for: appearance.date)
+        let groups = HomeIdeaSection.group(ideas, today: today)
+        return GeometryReader { viewport in
+            ScrollViewReader { scroll in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(groups, id: \.offset) { section in
+                            ideaSection(section.title, ideas: section.ideas, offset: section.offset)
                         }
                     }
-                    .lineLimit(1)
-                    .frame(minWidth: 44, minHeight: 44, alignment: .leading)
-                    .contentShape(Rectangle())
+                    .padding(.horizontal, 22)
+                    .padding(.bottom, 12)
+                    .frame(maxWidth: .infinity, minHeight: viewport.size.height, alignment: .topLeading)
+                    .background { menuSwipeSurface }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(homeProjectsExpanded ? "收起" : "展开全部，折叠 \(hiddenCount) 个")
-                .accessibilityIdentifier("home-toggle-projects")
+                .scrollDismissesKeyboard(.interactively)
+                .scrollBounceBehavior(.basedOnSize)
+                .accessibilityIdentifier("home-ideas")
+                .id(unassignedOnly)
+                .onChange(of: homeDockExpanded ? nil : lastHomeSave, initial: true) { _, id in
+                    guard let id else { return }
+                    scroll.scrollTo(id, anchor: .top)
+                    lastHomeSave = nil
+                }
             }
-            Spacer(minLength: 12)
-            Button { route = .project(nil) } label: {
-                Text("新建")
-                    .font(CosmosType.font(13))
-                    .foregroundStyle(Cosmos.accent)
-                    .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("home-new-project")
-        }
-        .padding(.horizontal, 20)
-        .background { menuSwipeSurface }
-    }
-
-    /// 极细分隔线随项目区滚动，滑块的触控宽度独立留在网格外。
-    private var homeAllProjects: some View {
-        let projects = repository.projects
-        return HomeProjectScroll {
-            VStack(alignment: .leading, spacing: 14) {
-                homeProjectGrid(projects.prefix(4))
-                Rectangle().fill(Cosmos.line).frame(height: 1 / displayScale)
-                    .accessibilityHidden(true)
-                homeProjectGrid(projects.dropFirst(4))
-            }
-            .padding(.leading, 20)
-            .padding(.trailing, 24)
-            .padding(.bottom, 12)
         }
     }
 
-    /// 折叠与展开共用项目卡片和有效念头计数。
-    private func homeProjectGrid(_ projects: ArraySlice<ProjectRecord>) -> some View {
+    @ViewBuilder
+    private func ideaSection(_ title: String, ideas: [IdeaRecord], offset: Int) -> some View {
+        if !ideas.isEmpty {
+            Text("\(title) · \(ideas.count)")
+                .font(.system(size: groupSize)).foregroundStyle(Cosmos.ink)
+                .padding(.horizontal, 12).frame(minHeight: 30)
+                .background(Cosmos.color(ThemeTokens.Color.anytime), in: Capsule())
+                .accessibilityAddTraits(.isHeader)
+            ForEach(Array(ideas.enumerated()), id: \.element.id) { index, idea in
+                ideaCard(idea, index: offset + index).id(idea.id)
+            }
+        }
+    }
+
+    private var projectTabs: some View {
         let counts = Dictionary(grouping: repository.ideas.filter { $0.deletedAt == nil }, by: \.projectID)
-        return LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible())], spacing: 10) {
-            ForEach(projects) { project in
-                homeProjectCard(project, count: counts[project.id]?.count ?? 0)
+        return ScrollViewReader { proxy in
+            ScrollView(.horizontal) {
+                HStack(spacing: 16) {
+                    scopeTab("全部", unassigned: false)
+                    scopeTab("未归类", unassigned: true)
+                    ForEach(repository.projects) { project in
+                        homeProjectCard(project, count: counts[project.id]?.count ?? 0)
+                    }
+                    RoundControl(icon: "plus", label: "新建项目", size: 44) { route = .project(nil) }
+                        .accessibilityIdentifier("home-new-project")
+                }
+                .padding(.horizontal, 22)
+            }
+            .scrollIndicators(.hidden)
+            .accessibilityIdentifier("home-all-projects")
+            .onChange(of: repository.projects.first?.id) { _, _ in
+                proxy.scrollTo(false, anchor: .leading)
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { homeIdeasHeaderHeight = $0 }
     }
 
-    /// 轻描边只在悬停时出现，松手后由共用归类入口保存。
+    private func scopeTab(_ label: String, unassigned: Bool) -> some View {
+        let selected = unassignedOnly == unassigned
+        return Button {
+            homeReveal = nil
+            unassignedOnly = unassigned
+        } label: {
+            tabTitle(label, selected: selected)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(unassigned ? "home-unassigned-heading" : "home-all")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .id(unassigned)
+    }
+
+    private func tabTitle(_ title: String, selected: Bool) -> some View {
+        Text(title)
+            .font(.system(size: max(tabSize, 28), weight: .semibold))
+            .foregroundStyle(selected ? Cosmos.ink : Cosmos.color(0x8A8995))
+            .fixedSize()
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+    }
+
+    /// 项目标签沿用项目详情、置顶菜单和未归类拖放入口。
     private func homeProjectCard(_ project: ProjectRecord, count: Int) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 17)
         let targeted = homeDropProject == project.id
         let open = {
             homeReveal = nil
             path.append(.project(project.id))
         }
-        return Group {
-            HStack(spacing: 8) {
-                Circle().fill(Cosmos.planet(project.colorToken)).frame(width: 14, height: 14)
-                Text(project.name)
-                    .font(CosmosType.font(15, medium: true))
-                    .foregroundStyle(Cosmos.ink)
-                    .lineLimit(1)
-                if project.pinnedAt != nil {
-                    Image(systemName: "pin.fill")
-                        .font(.system(size: 10))
-                        .foregroundStyle(Cosmos.secondary)
-                        .accessibilityHidden(true)
-                }
-                Spacer(minLength: 2)
-                Text(count.formatted())
-                    .font(CosmosType.font(13)).monospacedDigit()
-                    .foregroundStyle(Cosmos.secondary)
-                    .lineLimit(1)
-                    .layoutPriority(1)
+        return HStack(spacing: 4) {
+            tabTitle(project.name, selected: targeted)
+            if project.pinnedAt != nil {
+                Image(systemName: "pin.fill").font(.caption).foregroundStyle(Cosmos.secondary)
             }
-            .padding(.horizontal, 12)
-            .frame(minHeight: 52)
-            .background(Cosmos.surface, in: shape)
-            .overlay {
-                shape.strokeBorder(targeted ? Cosmos.accent.opacity(0.75) : Cosmos.color(0xEAE2D8),
-                                   lineWidth: targeted ? 1.5 : 1 / displayScale)
-            }
-            .contentShape(shape)
         }
+        .contentShape(Rectangle())
         .gesture(LongPressGesture().exclusively(before: TapGesture()).onEnded { action in
             switch action {
             case .first:
@@ -414,6 +374,7 @@ struct BoardView: View {
     /// 动作横向并排，菜单外框与触发卡片等宽且不超过其高度。
     private func homeCardActions(_ project: ProjectRecord, card: CGRect, viewport: CGSize) -> some View {
         let height: CGFloat = 48
+        let width = min(176, viewport.width)
         let below = card.maxY + 5
         let origin = below + height <= viewport.height ? below : max(0, card.minY - height - 5)
         return ZStack(alignment: .topLeading) {
@@ -444,13 +405,13 @@ struct BoardView: View {
                 .accessibilityIdentifier("home-project-delete")
             }
             .buttonStyle(.plain)
-            .frame(width: card.width, height: height)
+            .frame(width: width, height: height)
             .background(Cosmos.surface, in: RoundedRectangle(cornerRadius: 14))
             .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Cosmos.line).allowsHitTesting(false))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("home-project-card-actions")
             .accessibilityAction(.escape) { homeCardMenu = nil }
-            .offset(x: card.minX, y: origin)
+            .offset(x: min(max(0, card.midX - width / 2), viewport.width - width), y: origin)
         }
         .accessibilityAddTraits(.isModal)
     }
@@ -469,44 +430,35 @@ struct BoardView: View {
     }
 
     /// 左右滑只露出操作，松手后仍需点按。普通点击打开原编辑页。
-    private func ideaCard(_ idea: IdeaRecord, number: String, column: CGFloat) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 20)
+    private func ideaCard(_ idea: IdeaRecord, index: Int) -> some View {
+        let number = String(format: "%02d", index + 1)
         return ProjectSwipeRow(
             id: idea.id, reveal: $homeReveal,
-            rightSwipe: .init(title: "归类", identifier: "home-swipe-classify", width: 54,
-                              ink: Cosmos.color(0x5F6E62), tracking: 0, action: { route = .classify(idea.id) }),
+            rightSwipe: .init(title: idea.projectID == nil ? "归类" : "编辑", identifier: "home-swipe-classify", width: 54,
+                              ink: Cosmos.color(0x5F6E62), tracking: 0, action: {
+                                  if idea.projectID == nil { route = .classify(idea.id) }
+                                  else { openIdea(idea.id) }
+                              }),
             leftSwipe: .init(title: "删除", identifier: "home-swipe-delete", width: 54,
                              ink: Cosmos.danger, tracking: 0, action: { softDelete(idea) }),
             animatesReveal: false
         ) {
-            Button {
+            let card = Button {
                 if homeReveal != nil { homeReveal = nil }
                 else { openIdea(idea.id) }
             } label: {
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text(number).font(CosmosType.font(12)).monospacedDigit()
-                        .foregroundStyle(Cosmos.secondary)
-                        .frame(width: column, alignment: .leading)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(idea.text).font(CosmosType.font(15)).foregroundStyle(Cosmos.ink)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text(ideaTimeLabel(idea.createdAt)).font(CosmosType.font(12)).foregroundStyle(Cosmos.secondary)
-                    }
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .padding(.horizontal, 17)
-                .padding(.vertical, 12)
-                .background(Cosmos.surface, in: shape)
-                .overlay(shape.strokeBorder(Cosmos.color(0xEAE2D8), lineWidth: 1 / displayScale))
-                .contentShape(shape)
+                IdeaSummary(idea: idea, index: index)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("第\(number)条，\(idea.text)")
             .accessibilityIdentifier("home-idea-card")
-            .accessibilityAction(named: "显示归类") { homeReveal = .init(rowID: idea.id, direction: .right) }
+            .accessibilityAction(named: idea.projectID == nil ? "显示归类" : "显示编辑") { homeReveal = .init(rowID: idea.id, direction: .right) }
             .accessibilityAction(named: "显示删除") { homeReveal = .init(rowID: idea.id, direction: .left) }
-            .draggable(HomeIdeaDrag(id: idea.id, scope: homeDragScope))
+            if idea.projectID == nil {
+                card.draggable(HomeIdeaDrag(id: idea.id, scope: homeDragScope))
+            } else {
+                card
+            }
         }
     }
 
@@ -619,7 +571,11 @@ struct BoardView: View {
         let capture = VoiceCaptureState(projectID: projectID, service: makeSpeechCaptureService(), file: file,
                                         isAlreadySaved: alreadySaved, recoverDraft: recoverDraft) { draft in
             let idea = try repository.createIdea(text: draft.text, source: draft.source, projectID: projectID, id: draft.id)
-            if projectID == nil { revealHomeSave(idea.id) }
+            if projectID == nil {
+                revealHomeSave(idea.id)
+                let count = repository.allActiveIdeas.prefix { Calendar.current.isDateInToday($0.createdAt) }.count
+                show(appearance.phrase(.savedIdea, savedCount: count, changed: true))
+            }
             else { lastProjectSave = idea.id }
         }
         if scenePhase != .active { capture.sceneInactive(background: scenePhase == .background) }
@@ -629,9 +585,8 @@ struct BoardView: View {
         voice = capture
     }
 
-    /// 全部项目面板会盖住未归类列表，发送或读回新念头后收起面板再定位。
+    /// 发送或读回新念头后定位当前列表。
     private func revealHomeSave(_ id: UUID) {
-        homeProjectsExpanded = false
         lastHomeSave = id
     }
 
@@ -765,87 +720,6 @@ private struct HomeCardMenuAnchor: PreferenceKey {
 
     static func reduce(value: inout [UUID: Anchor<CGRect>], nextValue: () -> [UUID: Anchor<CGRect>]) {
         value.merge(nextValue(), uniquingKeysWith: { first, _ in first })
-    }
-}
-
-/// 展开的项目区独占滚动空间。旧版系统继续使用原生滚动指示条。
-private struct HomeProjectScroll<Content: View>: View {
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        let scroll = ScrollView { content() }
-            .scrollBounceBehavior(.basedOnSize)
-            .scrollDismissesKeyboard(.interactively)
-            .accessibilityIdentifier("home-all-projects")
-        if #available(iOS 18, *) {
-            scroll.modifier(HomeProjectScrollThumb())
-        } else {
-            scroll.scrollIndicatorsFlash(onAppear: true)
-        }
-    }
-}
-
-@available(iOS 18, *)
-private struct HomeProjectScrollThumb: ViewModifier {
-    private struct Metrics: Equatable {
-        var height: CGFloat = 0
-        var content: CGFloat = 0
-        var offset: CGFloat = 0
-
-        var range: CGFloat { max(0, content - height) }
-    }
-
-    @State private var position = ScrollPosition()
-    @State private var metrics = Metrics()
-
-    /// 同一份滚动位置用于列表手势和右侧滑块。
-    func body(content: Content) -> some View {
-        content
-            .scrollIndicators(.hidden)
-            .scrollPosition($position)
-            .onScrollGeometryChange(for: Metrics.self) { geometry in
-                Metrics(height: geometry.containerSize.height,
-                        content: geometry.contentSize.height,
-                        offset: max(0, geometry.contentOffset.y + geometry.contentInsets.top))
-            } action: { _, value in
-                metrics = value
-            }
-            .overlay(alignment: .trailing) {
-                if metrics.range > 1, metrics.height > 24 {
-                    thumb
-                }
-            }
-    }
-
-    /// 只在溢出时显示滑块，触控区域延伸至右侧留白。
-    private var thumb: some View {
-        let trackHeight = metrics.height - 12
-        let thumbHeight = min(trackHeight, max(28, trackHeight * metrics.height / metrics.content))
-        let travel = trackHeight - thumbHeight
-        let progress = min(1, metrics.offset / metrics.range)
-        return ZStack(alignment: .top) {
-            Capsule().fill(Cosmos.line).frame(width: 2, height: trackHeight)
-            Capsule().fill(Cosmos.secondary.opacity(0.70)).frame(width: 4, height: thumbHeight)
-                .offset(y: travel * progress)
-        }
-        .frame(width: 20, height: trackHeight)
-        .contentShape(Rectangle())
-        .gesture(DragGesture(minimumDistance: 0).onChanged { value in
-            guard travel > 0 else { return }
-            let fraction = min(1, max(0, (value.location.y - thumbHeight / 2) / travel))
-            position.scrollTo(y: metrics.range * fraction)
-        })
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("项目滚动滑块")
-        .accessibilityValue("\(Int((progress * 100).rounded()))%")
-        .accessibilityAdjustableAction { direction in
-            switch direction {
-            case .increment: position.scrollTo(y: min(metrics.range, metrics.offset + metrics.height))
-            case .decrement: position.scrollTo(y: max(0, metrics.offset - metrics.height))
-            @unknown default: break
-            }
-        }
-        .accessibilityIdentifier("home-project-scroll-thumb")
     }
 }
 
