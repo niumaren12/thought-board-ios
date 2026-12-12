@@ -80,6 +80,13 @@
 - [x] `e622722` 核心 97/97，含 Bonjour/TLS。全新检出的 iPhone 模拟器测试包、Mac Debug 和 iPhone Release 均构建成功。
 - [x] 完整 iPhone 界面回归 38/43，通过左缘返回和新增置顶。失败仅 5 项稳定用例。左缘返回已登记为波动项，证据见 [P0 收尾界面复验](docs/quick-capture-stage-a.md#p0-收尾界面复验)。
 
+## 界面改版 P1a
+
+- [x] 基于 P0 的 59fb90b 完成纯 Swift 主题和俏皮话模块。每天换色与俏皮话默认开启，本机保存开关与固定配色。
+- [x] 核心测试 108/108，含 Bonjour/TLS。全新检出的 iPhone 模拟器测试包、Mac Debug、iPhone SDK Release 构建成功。
+- [x] 完整界面回归 38/43 通过。5 项稳定失败与 P0 相同，波动失败和新增失败均为零。见 [P1a 阶段记录](docs/redesign-p1a.md#验证)。
+- [ ] P1a 补丁待审查。P1b 需收到第 1、2 号设计图并完成页面规则确认。
+
 ## iPhone 界面回归基线
 
 设备为隔离 iPhone 15 模拟器（iOS 27.2，Xcode 27.2）。以 [阶段 A 的稳定失败和波动项分组](docs/quick-capture-stage-a.md#界面基线分组) 为准。回归时稳定失败名单不得增加，波动项逐项单独标注。两组之外的失败单列排查，核心测试必须全部通过。下表保留历史运行条件及本轮实测。
