@@ -149,7 +149,7 @@ final class BoardRepositoryTests: XCTestCase {
         XCTAssertEqual(store.activeIdeas(in: project.id).map(\.id), displayed)
     }
 
-    /// 列表显示只影响空序号组，搜索、回收站、JSON 导出和纯文本复制各用原有次序。
+    /// 项目复制跟随显示顺序和编号，搜索、回收站和 JSON 导出保留自己的次序。
     @MainActor
     func testLegacyDisplayKeepsSearchTrashExportAndClipboardOrdering() throws {
         let container = try BoardRepository.makeContainer(inMemory: true)
@@ -177,8 +177,11 @@ final class BoardRepositoryTests: XCTestCase {
         let records = try XCTUnwrap(exported["ideas"] as? [[String: Any]])
         XCTAssertEqual(records.compactMap { $0["id"] as? String },
                        [deletedFirst, deletedLast, late, early, pinned].map { $0.id.uuidString })
-        XCTAssertEqual(store.copyContent(for: project.record, scope: .ideas).text,
-                       "1. \(pinned.text)\n\n2. \(early.text)\n\n3. \(late.text)")
+        let numbered = "1. \(pinned.text)\n\n2. \(late.text)\n\n3. \(early.text)"
+        XCTAssertEqual(store.copyContent(for: project.record, scope: .ideas).text, numbered)
+        XCTAssertEqual(store.copyContent(for: project.record, scope: .active).text, "项目\n\n" + numbered)
+        XCTAssertEqual(store.copyContent(for: project.record, scope: .all).text,
+                       "项目\n\n" + numbered + "\n\n4. ［已删除］\(deletedLast.text)\n\n5. ［已删除］\(deletedFirst.text)")
     }
 
     private func fixtureIdea(_ number: UInt8, created: TimeInterval, rank: Int? = nil,

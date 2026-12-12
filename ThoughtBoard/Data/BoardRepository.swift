@@ -298,9 +298,9 @@ final class BoardRepository {
         copyContent(for: project, scope: .active).text
     }
 
-    /// 沿用项目复制的原有顺序，已删除标记和计数均从同一批记录派生。
+    /// 复制的次序和编号对应项目详情，已删除念头沿用详情中的续号和标记。
     func copyContent(for project: ProjectRecord, scope: ProjectCopyScope) -> (text: String, count: Int) {
-        let active = projectSlots(project.id).filter { $0.deletedAt == nil }
+        let active = activeIdeas(in: project.id)
         let records = scope == .all ? active + deletedIdeas(in: project.id) : active
         let numberedIdeas = records.enumerated().map { index, idea in
             let marker = idea.deletedAt == nil ? "" : "［已删除］"
