@@ -70,6 +70,47 @@ final class BoardSyncTests: XCTestCase {
         XCTAssertEqual(order.last, existing)
     }
 
+    /// 快照按 ID 归一化，三方合并也能独立处理每一侧顺序不同的解码数据。
+    func testSnapshotComparisonAndMergeAreIndependentOfInputOrder() throws {
+        let repo = try repository()
+        let project = try repo.createProject(name: "同步项目", colorToken: "sage")
+        let another = try repo.createProject(name: "另一个项目", colorToken: "sand")
+        let first = try repo.createIdea(text: "原正文", source: .typed, projectID: project.id)
+        let second = try repo.createIdea(text: "另一条", source: .typed, projectID: project.id)
+        let base = repo.syncSnapshot
+
+        try repo.updateIdea(first.id, text: "手机续写", projectID: project.id)
+        let incoming = repo.syncSnapshot
+        try repo.updateIdea(first.id, text: first.text, projectID: project.id)
+        XCTAssertNotNil(try repo.reorderIdeas([first.id, second.id], in: project.id))
+        let current = repo.syncSnapshot
+
+        struct WireSnapshot: Encodable {
+            let ideas: [IdeaRecord]
+            let projects: [ProjectRecord]
+        }
+        func reversedWire(_ snapshot: BoardSyncSnapshot) throws -> BoardSyncSnapshot {
+            let data = try JSONEncoder().encode(WireSnapshot(ideas: Array(snapshot.ideas.reversed()),
+                                                             projects: Array(snapshot.projects.reversed())))
+            return try JSONDecoder().decode(BoardSyncSnapshot.self, from: data)
+        }
+        let permuted = try reversedWire(base)
+        XCTAssertNotEqual(permuted.ideas.map(\.id), base.ideas.map(\.id))
+        XCTAssertNotEqual(permuted.projects.map(\.id), base.projects.map(\.id))
+        XCTAssertEqual(BoardSyncSnapshot(ideas: permuted.ideas, projects: permuted.projects), base)
+
+        let canonical = try BoardSyncMerge.merge(base: base, incoming: incoming, current: current)
+        let reordered = try BoardSyncMerge.merge(base: permuted, incoming: reversedWire(incoming),
+                                                 current: reversedWire(current))
+        XCTAssertTrue(canonical.conflicts.isEmpty)
+        XCTAssertTrue(reordered.conflicts.isEmpty)
+        XCTAssertEqual(reordered.board, canonical.board)
+        XCTAssertEqual(Set(reordered.board.projects.map(\.id)), [project.id, another.id])
+        XCTAssertEqual(reordered.board.ideas.first { $0.id == first.id }?.text, "手机续写")
+        XCTAssertEqual(reordered.board.ideas.first { $0.id == first.id }?.sortIndex, 0)
+        XCTAssertEqual(reordered.board.ideas.first { $0.id == second.id }?.sortIndex, 1)
+    }
+
     /// 两边都是旧库时先报冲突，绝不能静默合并、覆盖或清空。
     func testFirstPairWithTwoPopulatedLibrariesChangesNeither() throws {
         let phone = try repository()

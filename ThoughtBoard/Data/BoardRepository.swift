@@ -190,9 +190,23 @@ final class BoardRepository {
         }
     }
 
-    /// 首页和项目均优先显示新建时分配的靠前槽位，未编号的旧记录维持创建顺序。
+    /// 未编号的念头在自己的显示组中按创建时间倒序。
     func activeIdeas(in projectID: UUID?) -> [IdeaRecord] {
-        ideas.filter { $0.projectID == projectID && $0.deletedAt == nil }.sorted(by: Self.ideaOrder)
+        ideas.filter { $0.projectID == projectID && $0.deletedAt == nil }.sorted(by: Self.displayIdeaOrder)
+    }
+
+    private static func displayIdeaOrder(_ a: IdeaRecord, _ b: IdeaRecord) -> Bool {
+        switch (a.sortIndex, b.sortIndex) {
+        case (nil, nil):
+            return newestFirst(a.createdAt, a.id, b.createdAt, b.id)
+        case (nil, let right?):
+            return -1 < right
+        case (let left?, nil):
+            // 显式的 -1 排在空序号组前，两组各自的比较规则保持一致。
+            return left <= -1
+        case (_?, _?):
+            return ideaOrder(a, b)
+        }
     }
 
     /// 在按创建时间倒序的快照中搜索正文，排除回收站里的念头和项目。
@@ -245,7 +259,8 @@ final class BoardRepository {
     func reorderIdeas(_ ids: [UUID], in projectID: UUID) throws -> IdeaOrderUndo? {
         _ = try requireProject(projectID)
         let slots = projectSlots(projectID)
-        let active = slots.filter { $0.deletedAt == nil }.map(\.id)
+        // 拖拽传入界面顺序，空序号组的显示次序可能与分配槽位的次序不同。
+        let active = activeIdeas(in: projectID).map(\.id)
         guard ids.count == active.count, Set(ids) == Set(active) else {
             throw BoardRepositoryError.invalidIdeaState
         }
@@ -283,9 +298,9 @@ final class BoardRepository {
         copyContent(for: project, scope: .active).text
     }
 
-    /// 按项目详情的顺序复制全文，已删除标记和计数均从同一批记录派生。
+    /// 沿用项目复制的原有顺序，已删除标记和计数均从同一批记录派生。
     func copyContent(for project: ProjectRecord, scope: ProjectCopyScope) -> (text: String, count: Int) {
-        let active = activeIdeas(in: project.id)
+        let active = projectSlots(project.id).filter { $0.deletedAt == nil }
         let records = scope == .all ? active + deletedIdeas(in: project.id) : active
         let numberedIdeas = records.enumerated().map { index, idea in
             let marker = idea.deletedAt == nil ? "" : "［已删除］"

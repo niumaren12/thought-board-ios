@@ -68,6 +68,12 @@
 - [x] 关闭全部模拟器并重启 CoreSimulatorService 后，原 iPhone 15 随后完成 XCTest。备用运行时的新测试机在清理前后均曾卡在 LaunchServices 迁移阶段。
 - [ ] 真机快捷指令和跨设备手工操作仍待验证。
 
+## 空序号念头按创建时间倒序显示
+
+- [x] 首页与项目列表的空序号组改按创建时间倒序，同时间按 ID 排列。Mac 与 iPhone 复用显示顺序。显式序号、项目复制规则、搜索、回收站及 JSON 导出沿用原有次序。
+- [x] 核心测试 97/97（含 Bonjour/TLS）。验证真实文件中全部序号读取、刷新和重开后逐条一致，以及混合序号拖拽与撤销、同步快照归一化和三方合并、搜索、回收站及导出顺序。
+- iPhone 模拟器测试包、Mac Debug、iPhone SDK Release、43 项界面回归及两个用例在前后提交各 5 次的记录，统一见本轮本地验收报告 `.build/legacy-idea-display-order/verification.md`。
+
 ## iPhone 界面回归基线
 
 设备为隔离 iPhone 15 模拟器（iOS 27.2，Xcode 27.2）。以 [阶段 A 的稳定失败和波动项分组](docs/quick-capture-stage-a.md#界面基线分组) 为准。回归时稳定失败名单不得增加，波动项逐项单独标注。两组之外的失败单列排查，核心测试必须全部通过。下表保留历史运行条件及本轮实测。

@@ -61,6 +61,135 @@ final class BoardRepositoryTests: XCTestCase {
         XCTAssertEqual(store.searchIdeas("旅行").map(\.id), [active.id, inside.id])
     }
 
+    /// 从实际文件读旧记录，显示、刷新与重开都保留每个 ID 的原始序号。
+    @MainActor
+    func testLegacyDisplayOrderPreservesEveryStoredRankAfterReopen() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("Test.store")
+        let projectID = UUID()
+        let inbox = [
+            fixtureIdea(1, created: 30),
+            fixtureIdea(2, created: 30),
+            fixtureIdea(3, created: 10),
+            fixtureIdea(4, created: 40, rank: -2),
+            fixtureIdea(5, created: 50, rank: -3),
+            fixtureIdea(6, created: 60, rank: -4),
+            fixtureIdea(7, created: 70, rank: -5, deleted: 80)
+        ]
+        let project = [
+            fixtureIdea(8, created: 20, project: projectID),
+            fixtureIdea(9, created: 70, project: projectID),
+            fixtureIdea(10, created: 10, rank: -1, project: projectID),
+            fixtureIdea(11, created: 40, rank: 2, project: projectID),
+            fixtureIdea(12, created: 30, rank: 4, project: projectID),
+            fixtureIdea(13, created: 90, rank: 6, deleted: 100, project: projectID)
+        ]
+        let all = inbox + project
+        let expected = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0.sortIndex) })
+
+        func storedRanks(_ container: ModelContainer) throws -> [UUID: Int?] {
+            let context = ModelContext(container)
+            return Dictionary(uniqueKeysWithValues: try context.fetch(FetchDescriptor<StoredIdea>())
+                .map { ($0.id, $0.sortIndex) })
+        }
+        func checkDisplay(_ store: BoardRepository) {
+            XCTAssertEqual(store.activeIdeas(in: nil).map(\.id), [inbox[5], inbox[4], inbox[3], inbox[0], inbox[1], inbox[2]].map(\.id))
+            XCTAssertEqual(store.activeIdeas(in: projectID).map(\.id), [project[2], project[1], project[0], project[3], project[4]].map(\.id))
+        }
+        do {
+            let container = try BoardRepository.makeContainer(storeURL: url)
+            let context = ModelContext(container)
+            context.insert(StoredProject(name: "旧项目", colorToken: "sand", now: .distantPast, id: projectID))
+            for idea in all { context.insert(StoredIdea(idea)) }
+            try context.save()
+            XCTAssertEqual(try storedRanks(container), expected)
+            let store = try BoardRepository(container: container) { _ in
+                XCTFail("读取、显示和重新加载不应提交数据库")
+            }
+            checkDisplay(store)
+            XCTAssertEqual(try storedRanks(container), expected)
+            try store.reload()
+            checkDisplay(store)
+            XCTAssertEqual(try storedRanks(container), expected)
+        }
+        let reopened = try BoardRepository.makeContainer(storeURL: url)
+        XCTAssertEqual(try storedRanks(reopened), expected)
+        checkDisplay(try BoardRepository(container: reopened))
+        XCTAssertEqual(try storedRanks(reopened), expected)
+    }
+
+    /// 从新显示顺序拖回旧顺序应实际保存，撤销恢复空序号和原显示次序。
+    @MainActor
+    func testDragAndUndoWithMixedLegacySlotsUsesDisplayedOrder() throws {
+        let container = try BoardRepository.makeContainer(inMemory: true)
+        let context = ModelContext(container)
+        let project = StoredProject(name: "旧项目", colorToken: "sand", now: .distantPast)
+        context.insert(project)
+        let fresh = fixtureIdea(1, created: 30, rank: -2, project: project.id)
+        let early = fixtureIdea(2, created: 10, project: project.id)
+        let late = fixtureIdea(3, created: 20, project: project.id)
+        let trashed = fixtureIdea(4, created: 15, rank: 0, deleted: 50, project: project.id)
+        let ranked = fixtureIdea(5, created: 12, rank: 4, project: project.id)
+        for idea in [fresh, early, late, trashed, ranked] { context.insert(StoredIdea(idea)) }
+        try context.save()
+        let store = try BoardRepository(container: container)
+        let displayed = [fresh, late, early, ranked].map(\.id)
+        let dragged = [fresh, early, late, ranked].map(\.id)
+        let original = store.ideas
+        XCTAssertEqual(store.activeIdeas(in: project.id).map(\.id), displayed)
+        XCTAssertNil(try store.reorderIdeas(displayed, in: project.id))
+        XCTAssertEqual(store.ideas, original)
+        let undo = try XCTUnwrap(store.reorderIdeas(dragged, in: project.id))
+        XCTAssertEqual(store.activeIdeas(in: project.id).map(\.id), dragged)
+        XCTAssertEqual(store.deletedIdeas(in: project.id).first?.sortIndex, 3)
+        XCTAssertTrue(try store.undoIdeaOrder(undo))
+        try store.reload()
+        XCTAssertEqual(store.ideas, original)
+        XCTAssertEqual(store.activeIdeas(in: project.id).map(\.id), displayed)
+    }
+
+    /// 列表显示只影响空序号组，搜索、回收站、JSON 导出和纯文本复制各用原有次序。
+    @MainActor
+    func testLegacyDisplayKeepsSearchTrashExportAndClipboardOrdering() throws {
+        let container = try BoardRepository.makeContainer(inMemory: true)
+        let context = ModelContext(container)
+        let project = StoredProject(name: "项目", colorToken: "sand", now: .distantPast)
+        let recycledBefore = StoredProject(name: "较早删除", colorToken: "sand", now: .distantPast)
+        let recycledAfter = StoredProject(name: "较晚删除", colorToken: "sand", now: .distantPast)
+        recycledBefore.deletedAt = Date(timeIntervalSince1970: 60)
+        recycledAfter.deletedAt = Date(timeIntervalSince1970: 70)
+        for item in [project, recycledBefore, recycledAfter] { context.insert(item) }
+        let early = fixtureIdea(1, created: 10, project: project.id)
+        let late = fixtureIdea(2, created: 20, project: project.id)
+        let pinned = fixtureIdea(3, created: 5, rank: -2, project: project.id)
+        let deletedFirst = fixtureIdea(4, created: 40, rank: 0, deleted: 60, project: project.id)
+        let deletedLast = fixtureIdea(5, created: 30, rank: 1, deleted: 80, project: project.id)
+        for idea in [early, late, pinned, deletedFirst, deletedLast] { context.insert(StoredIdea(idea)) }
+        try context.save()
+        let store = try BoardRepository(container: container)
+        XCTAssertEqual(store.activeIdeas(in: project.id), [pinned, late, early])
+        XCTAssertEqual(store.searchIdeas("测试念头"), [late, early, pinned])
+        XCTAssertEqual(store.deletedIdeas(in: project.id), [deletedLast, deletedFirst])
+        XCTAssertEqual(store.deletedProjects.map(\.id), [recycledAfter.id, recycledBefore.id])
+        let data = try store.exportData(driftEnabled: false)
+        let exported = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let records = try XCTUnwrap(exported["ideas"] as? [[String: Any]])
+        XCTAssertEqual(records.compactMap { $0["id"] as? String },
+                       [deletedFirst, deletedLast, late, early, pinned].map { $0.id.uuidString })
+        XCTAssertEqual(store.copyContent(for: project.record, scope: .ideas).text,
+                       "1. \(pinned.text)\n\n2. \(early.text)\n\n3. \(late.text)")
+    }
+
+    private func fixtureIdea(_ number: UInt8, created: TimeInterval, rank: Int? = nil,
+                             deleted: TimeInterval? = nil, project: UUID? = nil) -> IdeaRecord {
+        let date = Date(timeIntervalSince1970: created)
+        return IdeaRecord(id: UUID(uuid: (0, 0, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 0, 0, number)),
+                          text: "测试念头 \(number)", originalText: nil, source: .typed, projectID: project,
+                          deletedAt: deleted.map(Date.init(timeIntervalSince1970:)), createdAt: date,
+                          updatedAt: date, sortIndex: rank)
+    }
+
     /// 旧库中有空槽位、手动槽位和删除槽位。逐条核对原记录，并验证重复保存和重开。
     @MainActor
     func testCreationPrependsWithoutChangingExistingRecordsOrRetryPosition() throws {
