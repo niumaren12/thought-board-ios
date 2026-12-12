@@ -62,7 +62,10 @@
 - [x] 复用现有排序字段给新念头分配更小的值，首页、项目和 Mac 保存后定位到新条目，快捷指令复用统一写入。创建不改旧念头的排序值，同 ID 重试保持原位。
 - [x] 核心基线 89/89，改动后 93/93，含 Bonjour/TLS。验证旧记录逐条不变、重开与重试、移入仍追加、手机新增和 Mac 重排同时发生、两端离线新建同序号。
 - [x] 干净检出的核心测试再次通过 93/93，含 Bonjour/TLS。iPhone 模拟器测试包、Mac Debug、iPhone SDK Release 均编译通过，两个 iPhone 产物都嵌入 Widget。
-- [ ] iPhone 界面回归未完成。计划 43 项，原测试机的 XCTest 结果包记录 0 项已执行。模拟器应用列表和截图查询超时，重启服务、换用已有隔离设备和新建设备也未恢复。新设备在 LaunchServices 迁移阶段超时。置顶界面用例及稳定失败、波动和新失败分组均待补验。
+- [x] 2026-12-12 从全新、前后干净的 `e303364` 检出完成 iPhone 15（iOS 27.2，24B8117）界面回归。使用先前在干净的 `4da3842` 检出编译的测试包，两提交只差 `todo.md`，应用和测试源码、工程配置完全一致。本轮重复编译在 I/O 等待中中止。
+- [x] XCTest 结果包记录 43 项，36 项通过、7 项失败、0 项跳过。稳定失败为 `testChineseCompositionAndEmojiOnProjectDock`、`testIdeaEditorKeepsOperationsAtMaximumHeight`、`testLongDraftFillsWritingAreaAndFollowsNewInput`、`testPastingLongDraftIntoProjectKeepsAllText`、`testUnassignedLongDraftFillsAndScrolls`。波动失败为 `testDeltaHomeMenuAndNewProject`、`testHomeActivityOrderAndMoveToProjectTrash`。无新增失败。
+- [x] `testNewIdeasAppearAtTopWithoutScrollingAfterSave` 通过。首页和项目长列表均从第二屏连续保存两条，自动显示新首条且顺序正确。项目重排的撤销、持久化和失败回滚用例也通过。
+- [x] 关闭全部模拟器并重启 CoreSimulatorService 后，原 iPhone 15 随后完成 XCTest。备用运行时的新测试机在清理前后均曾卡在 LaunchServices 迁移阶段。
 - [ ] 真机快捷指令和跨设备手工操作仍待验证。
 
 ## iPhone 界面回归基线
