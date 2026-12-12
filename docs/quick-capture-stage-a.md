@@ -41,7 +41,7 @@
 | `testPastingLongDraftIntoProjectKeepsAllText` | 失败 | 失败 |
 | `testUnassignedLongDraftFillsAndScrolls` | 失败 | 失败 |
 
-### 波动项（5 项）
+### 波动项（6 项）
 
 | 用例 | `73f3b10` | `378591d` | 记录 |
 | --- | --- | --- | --- |
@@ -50,8 +50,13 @@
 | `testHomeActivityOrderAndMoveToProjectTrash` | 失败 | 通过 | 首次在本轮改动前观察到键盘焦点失败，历史名单未登记。 |
 | `testDeltaHomeMenuAndNewProject` | 通过 | 通过 | 原版对照、P1 与 P3 有历史失败。 |
 | `testHoldVoiceKeepsDraftUntilExplicitSave` | 通过 | 通过 | 原版无界面对照、P1 无界面与 P3 有历史失败。 |
+| `testProjectEdgeBackDefersRowAndExitsSelectionFirst` | — | — | `2c6f7e0` 全量有一次失败，改动前后各单独复测 3/3。P0 收尾 `e622722` 完整回归通过，登记为波动项。 |
 
 `testProjectInputWrapsWithinKeyboardDock` 保留在历史记录，两次阶段 A 全量均通过，未纳入本轮两组基线。
+
+## P0 收尾界面复验
+
+从 `e622722` 的全新干净检出构建测试包，在 iPhone 15（iOS 27.2，24B8117）上完成 43 项测试。38 项通过、5 项稳定失败、0 项波动失败、0 项新失败及 0 项跳过。左缘返回与新念头置顶通过。XCTest 结果包位于 `.build/p0-copy-screen-order/p0-full.xcresult`。
 
 ## P3 历史界面基线对账
 

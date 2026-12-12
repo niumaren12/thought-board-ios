@@ -74,6 +74,12 @@
 - [x] 核心测试 97/97（含 Bonjour/TLS）。验证真实文件中全部序号读取、刷新和重开后逐条一致，以及混合序号拖拽与撤销、同步快照归一化和三方合并、搜索、回收站及导出顺序。
 - iPhone 模拟器测试包、Mac Debug、iPhone SDK Release、43 项界面回归及两个用例在前后提交各 5 次的记录，统一见本轮本地验收报告 `.build/legacy-idea-display-order/verification.md`。
 
+## P0 收尾 · 项目复制全文
+
+- [x] 项目复制使用 `activeIdeas(in:)`，三种范围与屏幕位置编号一致。含已删除时沿用有效念头后的续号，JSON 导出顺序保留。
+- [x] `e622722` 核心 97/97，含 Bonjour/TLS。全新检出的 iPhone 模拟器测试包、Mac Debug 和 iPhone Release 均构建成功。
+- [x] 完整 iPhone 界面回归 38/43，通过左缘返回和新增置顶。失败仅 5 项稳定用例。左缘返回已登记为波动项，证据见 [P0 收尾界面复验](docs/quick-capture-stage-a.md#p0-收尾界面复验)。
+
 ## iPhone 界面回归基线
 
 设备为隔离 iPhone 15 模拟器（iOS 27.2，Xcode 27.2）。以 [阶段 A 的稳定失败和波动项分组](docs/quick-capture-stage-a.md#界面基线分组) 为准。回归时稳定失败名单不得增加，波动项逐项单独标注。两组之外的失败单列排查，核心测试必须全部通过。下表保留历史运行条件及本轮实测。
