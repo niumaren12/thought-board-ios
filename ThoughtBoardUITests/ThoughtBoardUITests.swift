@@ -309,6 +309,44 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertTrue(row.waitForNonExistence(timeout: 6))
     }
 
+    func testConvertToFollowUpRepeatsTomorrowUntilCheckedOnce() {
+        continueAfterFailure = false
+        let app = launchList(sample: "home-notes")
+        let card = app.buttons.matching(identifier: "home-idea-card").firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 8))
+        card.tap()
+        let convert = app.buttons["idea-to-todo"]
+        XCTAssertTrue(convert.waitForExistence(timeout: 6))
+        convert.tap()
+        let repeatToggle = app.switches["todo-until-done"].firstMatch
+        XCTAssertTrue(repeatToggle.waitForExistence(timeout: 6))
+        repeatToggle.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["todo-repeat-frequency"].waitForExistence(timeout: 6))
+        capture("P52-重复直到完成", in: app)
+        let save = app.buttons["todo-save"]
+        if !save.isHittable { app.swipeUp() }
+        save.tap()
+        let tab = app.buttons["tab-todos"]
+        XCTAssertTrue(tab.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        tab.tap()
+        let check = app.buttons["todo-toggle"]
+        XCTAssertTrue(check.waitForExistence(timeout: 6))
+        let today = (0..<7).first { app.buttons["todo-week-\($0)"].label.hasPrefix("今天") }
+        guard let today else { return XCTFail("今天未标记") }
+        if today < 6 {
+            app.buttons["todo-week-\(today + 1)"].tap()
+            XCTAssertTrue(check.waitForExistence(timeout: 5))
+            app.buttons["todo-today"].tap()
+        }
+        check.tap()
+        XCTAssertTrue(app.buttons["todo-done"].waitForExistence(timeout: 5))
+        if today < 6 {
+            app.buttons["todo-week-\(today + 1)"].tap()
+            XCTAssertTrue(check.waitForNonExistence(timeout: 5))
+            XCTAssertFalse(app.buttons["todo-done"].exists)
+        }
+    }
+
     func testTodoFromIdeaCompletesAndReopens() {
         continueAfterFailure = false
         let app = launchList(sample: "home-notes")

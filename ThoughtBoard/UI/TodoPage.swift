@@ -12,7 +12,7 @@ struct TodoRequest: Identifiable {
         self.items = items
         let first = items.first
         plan = TodoPlan(day: TodoPlan.date(first?.plannedDate) ?? day, slot: first?.timeSlot ?? slot,
-                        reminder: first?.reminderAt)
+                        reminder: first?.reminderAt, repeatDays: first?.repeatDays)
     }
 }
 
@@ -175,6 +175,8 @@ struct TodoPage: View {
             .buttonStyle(.plain)
             .accessibilityLabel("添加\(slot.label)待办")
             .accessibilityIdentifier("todo-add-\(slot.rawValue)")
+            // 利用上下原有的 14pt 间距，保留 44pt 命中区和 30pt 的时段行高。
+            .padding(.vertical, -7)
         }
         if items.isEmpty {
             Button { schedule(TodoRequest([], day: day, slot: slot)) } label: {
@@ -191,7 +193,7 @@ struct TodoPage: View {
     private func row(_ item: IdeaRecord) -> some View {
         let done = item.marked(on: day)
         let mark = done ? item.fixed?.marks[TodoPlan.key(day)] : nil
-        let readOnly = item.fixed != nil && (!item.scheduled(on: day) || TodoPlan.key(day) < TodoPlan.key(appearance.date))
+        let readOnly = item.isRoutine && (!item.scheduled(on: day) || TodoPlan.key(day) < TodoPlan.key(appearance.date))
         return HStack(spacing: 8) {
             Button { edit(item.id) } label: {
                 HStack {
@@ -199,14 +201,14 @@ struct TodoPage: View {
                         .background((mark?.slot ?? item.timeSlot ?? .anytime).tint, in: Circle())
                     VStack(alignment: .leading, spacing: 3) {
                         Text(mark?.text ?? item.text).font(.subheadline.weight(.medium)).lineLimit(readOnly ? nil : 2).strikethrough(done)
-                        Text(readOnly ? "固定待办 · 已完成" : (item.fixed?.label ?? subtitle(item))).font(.caption).foregroundStyle(Cosmos.secondary)
+                        Text(readOnly ? "固定待办 · 已完成" : subtitle(item)).font(.caption).foregroundStyle(Cosmos.secondary)
                     }
                     Spacer(minLength: 0)
                 }.frame(minHeight: 44).contentShape(Rectangle())
             }.disabled(readOnly).accessibilityIdentifier("todo-row")
             Button {
                 do {
-                    if item.fixed != nil { try repository.toggleFixed(item, on: day) }
+                    if item.isRoutine { try repository.toggleFixed(item, on: day) }
                     else { try repository.toggleDone(item) }
                 }
                 catch { onNotice(error.localizedDescription, nil) }
@@ -218,7 +220,7 @@ struct TodoPage: View {
         .buttonStyle(.plain).padding(.leading, 10).padding(.trailing, 4).padding(.vertical, 5)
         .background(Color.white, in: RoundedRectangle(cornerRadius: 16)).shadow(color: .black.opacity(0.04), radius: 2, y: 1)
         .contextMenu {
-            if item.fixed == nil {
+            if !item.isRoutine {
                 Button("修改安排") { schedule(TodoRequest([item])) }
                 Button("删除", role: .destructive) { remove(item) }
             } else if !readOnly {
@@ -228,6 +230,12 @@ struct TodoPage: View {
     }
 
     private func subtitle(_ item: IdeaRecord) -> String {
+        if item.isRoutine, let rule = item.fixed { return rule.label }
+        if let days = item.repeatDays {
+            if item.completed { return "已完成 · 不再重复" }
+            let time = item.reminderAt.map { " · " + $0.formatted(date: .omitted, time: .shortened) } ?? ""
+            return TodoPlan.intervalLabel(days) + " · 直到完成" + time
+        }
         var parts = [item.createdAt == item.kindChangedAt ? "待办" : "来自念头"]
         if item.plannedDate != TodoPlan.key(day), let key = item.plannedDate { parts.append(key) }
         if let reminder = item.reminderAt { parts.append(reminder.formatted(date: .omitted, time: .shortened)) }
@@ -244,6 +252,7 @@ struct TodoSheet: View {
     @State private var text: String
     @State private var feedback: String?
     @State private var requesting = false
+    @State private var customInterval = false
 
     init(request: TodoRequest, repository: BoardRepository, close: @escaping () -> Void,
          saved: @escaping (TodoUndo) -> Void) {
@@ -252,8 +261,13 @@ struct TodoSheet: View {
         self.close = close
         self.saved = saved
         _plan = State(initialValue: request.plan)
+        if let days = request.plan.repeatDays {
+            _customInterval = State(initialValue: !Self.presets.contains(days))
+        }
         _text = State(initialValue: request.seed ?? "")
     }
+
+    private static let presets = [1, 2, 3, 7, 14]
 
     private var title: String {
         if request.items.isEmpty { return "新建待办" }
@@ -276,7 +290,7 @@ struct TodoSheet: View {
                         ForEach(DaySlot.allCases, id: \.self) { slot in
                             Button {
                                 plan.slot = slot
-                                if plan.reminder != nil { plan.reminder = preset }
+                                if plan.reminder != nil, let preset { plan.reminder = preset }
                             } label: {
                                 Text(slot.label).font(.subheadline).padding(.horizontal, 17).frame(minHeight: 44)
                                     .foregroundStyle(plan.slot == slot ? Color.white : Cosmos.ink)
@@ -287,10 +301,11 @@ struct TodoSheet: View {
                     }
                 }
                 Divider()
-                DatePicker("日期", selection: $plan.day, displayedComponents: .date)
+                DatePicker(plan.repeatDays == nil ? "日期" : "开始日期", selection: $plan.day, displayedComponents: .date)
                     .onChange(of: plan.day) { _, day in
                         if let time = plan.reminder { plan.reminder = TodoPlan.moving(time, to: day) }
                     }
+                repeatOptions
                 Toggle("提醒", isOn: Binding(get: { plan.reminder != nil }, set: setReminder))
                     .disabled(requesting).accessibilityIdentifier("todo-reminder")
                 if let time = plan.reminder {
@@ -304,10 +319,37 @@ struct TodoSheet: View {
             }.padding(22).foregroundStyle(Cosmos.ink)
         }
         .environment(\.locale, Locale(identifier: "zh_CN"))
-        .presentationDragIndicator(.visible).presentationDetents([.height(request.items.isEmpty ? 520 : 455), .large])
+        .presentationDragIndicator(.visible).presentationDetents([.height(request.items.isEmpty ? 570 : 510), .large])
         .presentationBackground(Cosmos.surface)
         .presentationCornerRadius(28).scrollDismissesKeyboard(.interactively)
         .interactiveDismissDisabled(plan != request.plan || !text.isEmpty)
+    }
+
+    /// 开关只决定重复日期，通知权限仍由下方提醒开关单独控制。
+    @ViewBuilder private var repeatOptions: some View {
+        Toggle("重复直到完成", isOn: Binding(get: { plan.repeatDays != nil }, set: {
+            customInterval = false
+            plan.repeatDays = $0 ? 1 : nil
+        }))
+        .accessibilityIdentifier("todo-until-done")
+        if let days = plan.repeatDays {
+            HStack {
+                Text("重复")
+                Spacer()
+                Picker("重复间隔", selection: Binding(get: { customInterval ? 0 : days }, set: { value in
+                    customInterval = value == 0
+                    if value > 0 { plan.repeatDays = value }
+                })) {
+                    ForEach(Self.presets, id: \.self) { Text(TodoPlan.intervalLabel($0)).tag($0) }
+                    Text("自定义间隔").tag(0)
+                }.pickerStyle(.menu).labelsHidden().accessibilityIdentifier("todo-repeat-frequency")
+            }
+            if customInterval {
+                Stepper("每 \(days) 天", value: Binding(get: { days }, set: { plan.repeatDays = $0 }), in: 1...365)
+            }
+            Text("只保留这一个待办，勾选完成后停止重复。需要通知时请打开提醒。")
+                .font(.footnote).foregroundStyle(Cosmos.secondary).frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     private var preset: Date? {
@@ -334,7 +376,7 @@ struct TodoSheet: View {
     }
 
     private func save() {
-        if let time = plan.reminder, time <= .now {
+        if plan.repeatDays == nil, let time = plan.reminder, time <= .now {
             feedback = "请选择未来的提醒时间，或关闭提醒。"
             return
         }

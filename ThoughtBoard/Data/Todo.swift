@@ -29,7 +29,7 @@ extension IdeaRecord {
     var entryKind: EntryKind { kind ?? .idea }
     var listTitle: String {
         if entryKind == .memo { return "备忘录 · " + memoTitle }
-        if let fixed { return (fixed.enabled ? "固定待办 · " : "已暂停 · ") + text + " · " + fixed.label }
+        if isRoutine, let fixed { return (fixed.enabled ? "固定待办 · " : "已暂停 · ") + text + " · " + fixed.label }
         if entryKind == .todo { return (completed ? "已完成 · " : "待办 · ") + text }
         return text
     }
@@ -61,6 +61,16 @@ struct TodoPlan: Equatable {
     var day: Date
     var slot: DaySlot
     var reminder: Date?
+    var repeatDays: Int?
+
+    static func intervalLabel(_ days: Int) -> String {
+        switch days {
+        case 1: "每天"
+        case 7: "每周"
+        case 14: "每两周"
+        default: "每 \(days) 天"
+        }
+    }
 
     static var calendar: Calendar {
         var value = Calendar(identifier: .gregorian)

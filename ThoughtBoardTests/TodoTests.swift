@@ -146,6 +146,107 @@ final class TodoTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(repo.todos.first).completed)
     }
 
+    func testFollowUpRepeatsOneExistingIdeaUntilDoneAndCanBeReopened() throws {
+        let repo = try board()
+        let cal = TodoPlan.calendar
+        let start = try XCTUnwrap(TodoPlan.date("2026-12-14"))
+        func day(_ n: Int) throws -> Date { try XCTUnwrap(cal.date(byAdding: .day, value: n, to: start)) }
+        let p = try repo.createProject(name: "开发", colorToken: "clay")
+        let idea = try repo.createIdea(text: "排查语音", source: .speech, projectID: p.id)
+        let plan = TodoPlan(day: start, slot: .morning, reminder: nil, repeatDays: 1)
+        let undo = try repo.schedule([idea], plan: plan)
+        let item = try XCTUnwrap(repo.todos.first)
+        XCTAssertEqual(item.id, idea.id)
+        XCTAssertEqual(item.sortIndex, idea.sortIndex)
+        XCTAssertEqual(item.projectID, p.id)
+        XCTAssertEqual(item.source, .speech)
+        XCTAssertTrue(repo.fixedTodos.isEmpty)
+        XCTAssertEqual(repo.ideas.count, 1)
+        for n in [0, 1, 7, 15] {
+            let when = try day(n)
+            XCTAssertEqual(repo.todos(on: when, today: when), [item])
+        }
+        XCTAssertTrue(try repo.todos(on: start, today: day(1)).isEmpty)
+        try repo.toggleDone(item, now: day(15))
+        XCTAssertTrue(try repo.todos(on: day(16), today: day(16)).isEmpty)
+        XCTAssertTrue(try repo.todos(on: day(15), today: day(16)).first?.completed == true)
+        XCTAssertThrowsError(try repo.undoSchedule(undo))
+        try repo.toggleDone(XCTUnwrap(repo.todos.first), now: day(16))
+        XCTAssertEqual(try repo.todos(on: day(16), today: day(16)).first?.id, idea.id)
+        let exported = try BoardExportSnapshot.read(repo.exportData(driftEnabled: false))
+        XCTAssertEqual(exported.ideas.first?.repeatDays, 1)
+    }
+
+    func testFollowUpEditsBatchUndoFailureAndNotifications() async throws {
+        let repo = try board()
+        let start = try XCTUnwrap(TodoPlan.date("2026-12-14"))
+        let next = try XCTUnwrap(TodoPlan.date("2026-12-28"))
+        let time = start.addingTimeInterval(9 * 3600)
+        let center = FakeReminders()
+        let a = try repo.createIdea(text: "跟进", source: .typed, projectID: nil)
+        let b = try repo.createIdea(text: "检查", source: .typed, projectID: nil)
+        var plan = TodoPlan(day: start, slot: .morning, reminder: time, repeatDays: 14)
+        let batch = try repo.schedule([a, b], plan: plan)
+        XCTAssertEqual(repo.todos.count, 2)
+        try repo.undoSchedule(batch)
+        XCTAssertTrue(repo.todos.isEmpty)
+        try repo.schedule([a], plan: plan)
+        XCTAssertTrue(repo.todos(on: start.addingTimeInterval(86400), today: start).isEmpty)
+        XCTAssertEqual(repo.todos(on: next, today: start).first?.id, a.id)
+        func refresh() async throws { try await TodoReminders.refresh(repo.todos, center: center, now: time.addingTimeInterval(1)) }
+        try await refresh()
+        XCTAssertEqual(center.records.values.min(), next.addingTimeInterval(9 * 3600))
+        try repo.toggleDone(XCTUnwrap(repo.todos.first), now: start)
+        try await refresh()
+        XCTAssertTrue(center.records.isEmpty)
+        try repo.toggleDone(XCTUnwrap(repo.todos.first), now: start)
+        plan.repeatDays = 2
+        plan.reminder = time.addingTimeInterval(3600)
+        try repo.schedule(repo.todos, plan: plan)
+        try await refresh()
+        XCTAssertEqual(center.records.values.min(), plan.reminder)
+        let before = repo.ideas
+        plan.repeatDays = 0
+        XCTAssertThrowsError(try repo.schedule(repo.todos, plan: plan))
+        XCTAssertEqual(repo.ideas, before)
+        plan.repeatDays = nil
+        plan.reminder = nil
+        try repo.schedule(repo.todos, plan: plan)
+        XCTAssertNil(repo.todos.first?.fixed)
+        try await refresh()
+        XCTAssertTrue(center.records.isEmpty)
+        XCTAssertTrue(repo.todos(on: next, today: start).isEmpty)
+    }
+
+    func testFollowUpSyncMergesMacCompletionWithPhoneIntervalAndSurvivesReopen() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        func open() throws -> BoardRepository {
+            try BoardRepository(container: BoardRepository.makeContainer(storeURL: tmp.appendingPathComponent("Board.store")))
+        }
+        let phone = try open(), mac = try board()
+        func exchange() throws {
+            let req = try phone.preparePhoneSync()
+            let reply = try mac.acceptPhoneSync(req)
+            XCTAssertTrue(reply.conflicts.isEmpty)
+            try phone.applyPhoneSync(reply, for: req)
+        }
+        var plan = TodoPlan(day: date, slot: .evening, reminder: date, repeatDays: 1)
+        try phone.schedule([], plan: plan, newText: "跟进")
+        try exchange()
+        try mac.toggleDone(XCTUnwrap(mac.todos.first), now: date)
+        plan.repeatDays = 7
+        try phone.schedule(phone.todos, plan: plan)
+        try exchange()
+        let reopened = try open()
+        XCTAssertEqual(reopened.syncSnapshot, mac.syncSnapshot)
+        XCTAssertEqual(reopened.todos.first?.repeatDays, 7)
+        XCTAssertTrue(reopened.todos.first?.completed == true)
+        XCTAssertTrue(reopened.fixedTodos.isEmpty)
+        XCTAssertTrue(reopened.todos(on: date.addingTimeInterval(7 * 86400), today: date).isEmpty)
+    }
+
     func testRemindersOnlyForFutureActiveItemsAndNoStartupPrompt() async throws {
         let repo = try board()
         let center = FakeReminders()

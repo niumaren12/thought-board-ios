@@ -380,7 +380,7 @@ final class BoardRepository {
         try validate(text: text)
         let idea = try requireIdea(id)
         guard idea.deletedAt == nil else { throw BoardRepositoryError.invalidIdeaState }
-        guard idea.fixedData == nil || projectID == nil else { throw BoardRepositoryError.invalidIdeaState }
+        guard projectID == nil || !idea.record.isRoutine else { throw BoardRepositoryError.invalidIdeaState }
         guard text != idea.text || projectID != idea.projectID else { return }
         let project = try projectID.map(requireProject)
         let previous = try idea.projectID.flatMap { try findProject($0) }
@@ -979,8 +979,13 @@ extension BoardRepository {
     @discardableResult
     func schedule(_ originals: [IdeaRecord], plan: TodoPlan, newText: String? = nil,
                   projectID: UUID? = nil, now: Date = Date()) throws -> TodoUndo {
-        guard originals.allSatisfy({ $0.fixed == nil && $0.deletedAt == nil && $0.entryKind != .memo }),
+        guard originals.allSatisfy({ !$0.isRoutine && $0.deletedAt == nil && $0.entryKind != .memo }),
               originals.isEmpty == (newText != nil) else { throw BoardRepositoryError.invalidIdeaState }
+        let recurrence = try plan.repeatDays.map { interval -> Data in
+            guard (1...365).contains(interval) else { throw BoardRepositoryError.invalidIdeaState }
+            let pattern = FixedPattern(frequency: .interval, interval: interval)
+            return try JSONEncoder().encode(FixedSchedule(pattern: pattern, untilDone: true))
+        }
         var rows = try matchingIdeas(originals)
         if let newText {
             try validate(text: newText)
@@ -1001,6 +1006,7 @@ extension BoardRepository {
                     row.kindRaw = EntryKind.todo.rawValue
                     row.kindChangedAt = now
                 }
+                row.fixedData = recurrence
                 if date != row.plannedDate { row.plannedDate = date; row.dayChangedAt = now }
                 if plan.slot.rawValue != row.timeSlotRaw {
                     row.timeSlotRaw = plan.slot.rawValue
@@ -1030,7 +1036,7 @@ extension BoardRepository {
 
     /// 完成和取消完成同时更新状态、完成时间及其独立的同步时间。
     func toggleDone(_ original: IdeaRecord, now: Date = Date()) throws {
-        if original.fixed != nil { return try toggleFixed(original, on: now, now: now) }
+        if original.isRoutine { return try toggleFixed(original, on: now, now: now) }
         guard original.entryKind == .todo, original.deletedAt == nil,
               let row = try matchingIdeas([original]).first else { throw BoardRepositoryError.invalidIdeaState }
         if let id = row.projectID { _ = try requireProject(id) }
@@ -1130,11 +1136,11 @@ extension BoardRepository {
         try validate(text: text)
         var rule = settings
         rule.marks = original?.fixed?.marks ?? [:]
-        guard rule.valid else { throw BoardRepositoryError.invalidIdeaState }
+        guard rule.valid, rule.untilDone != true else { throw BoardRepositoryError.invalidIdeaState }
         let data = try JSONEncoder().encode(rule)
         let row: StoredIdea
         if let original {
-            guard original.fixed != nil, original.deletedAt == nil,
+            guard original.isRoutine, original.deletedAt == nil,
                   let existing = try matchingIdeas([original]).first else { throw BoardRepositoryError.invalidIdeaState }
             row = existing
         } else {
@@ -1157,7 +1163,7 @@ extension BoardRepository {
     }
 
     func setFixedEnabled(_ original: IdeaRecord, _ enabled: Bool) throws {
-        guard var rule = original.fixed, let start = TodoPlan.date(original.plannedDate) else {
+        guard original.isRoutine, var rule = original.fixed, let start = TodoPlan.date(original.plannedDate) else {
             throw BoardRepositoryError.invalidIdeaState
         }
         rule.enabled = enabled
@@ -1165,13 +1171,13 @@ extension BoardRepository {
     }
 
     func deleteFixed(_ original: IdeaRecord) throws {
-        guard original.fixed != nil, original.deletedAt == nil else { throw BoardRepositoryError.invalidIdeaState }
+        guard original.isRoutine, original.deletedAt == nil else { throw BoardRepositoryError.invalidIdeaState }
         _ = try matchingIdeas([original])
         try softDeleteIdea(original.id)
     }
 
     func toggleFixed(_ original: IdeaRecord, on day: Date, now: Date = .now) throws {
-        guard var rule = original.fixed, original.scheduled(on: day),
+        guard original.isRoutine, var rule = original.fixed, original.scheduled(on: day),
               let row = try matchingIdeas([original]).first else { throw BoardRepositoryError.invalidIdeaState }
         let key = TodoPlan.key(day)
         rule.marks[key] = FixedMark(done: !original.marked(on: day), text: original.text,

@@ -258,7 +258,7 @@ struct MacBoardView: View {
                             }
                             ForEach(showsDeleted ? deleted : active) { idea in
                                 HStack {
-                                    if idea.entryKind == .todo && idea.deletedAt == nil && (idea.fixed == nil || idea.scheduled(on: .now)) {
+                                    if idea.entryKind == .todo && idea.deletedAt == nil && (!idea.isRoutine || idea.scheduled(on: .now)) {
                                         let checked = idea.marked(on: .now)
                                         Button {
                                             perform { try repository.toggleDone(idea) }
@@ -334,7 +334,7 @@ struct MacBoardView: View {
                     Button("上移一位") { reorder(idea, offset: -1) }
                     Button("下移一位") { reorder(idea, offset: 1) }
                 }
-                if let fixed = idea.fixed {
+                if idea.isRoutine, let fixed = idea.fixed {
                     Button(fixed.enabled ? "暂停固定待办" : "启用固定待办") {
                         perform { try repository.setFixedEnabled(idea, !fixed.enabled) }
                     }
@@ -401,7 +401,7 @@ struct MacBoardView: View {
                     Text("未归类").tag(nil as UUID?)
                     ForEach(repository.projects) { Text($0.name).tag(Optional($0.id)) }
                 }
-                .labelsHidden().frame(maxWidth: 165).disabled(deleted || draft.original?.fixed != nil)
+                .labelsHidden().frame(maxWidth: 165).disabled(deleted || draft.original?.isRoutine == true)
                 Spacer()
                 Button("复制念头", systemImage: "doc.on.doc") { copy(draft.text) }
                     .disabled(draft.isBlank).accessibilityIdentifier("mac-copy-idea")

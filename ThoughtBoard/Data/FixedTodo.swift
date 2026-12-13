@@ -68,6 +68,8 @@ struct FixedSchedule: Equatable, Codable, Sendable {
     var pattern = FixedPattern()
     var enabled = true
     var minute: Int?
+    /// 旧固定待办留空，逐日勾选。开启后仅用间隔计算日期，完成状态和提醒沿用原待办字段。
+    var untilDone: Bool?
     var marks: [String: FixedMark] = [:]
 
     var label: String {
@@ -75,7 +77,10 @@ struct FixedSchedule: Equatable, Codable, Sendable {
     }
 
     var valid: Bool {
-        pattern.valid && (minute.map { (0..<1440).contains($0) } ?? true) &&
+        if untilDone == true {
+            return pattern.valid && pattern.frequency == .interval && enabled && minute == nil && marks.isEmpty
+        }
+        return pattern.valid && (minute.map { (0..<1440).contains($0) } ?? true) &&
             marks.allSatisfy { TodoPlan.date($0.key) != nil && $0.value.changed.timeIntervalSinceReferenceDate.isFinite }
     }
 
@@ -90,26 +95,31 @@ struct FixedSchedule: Equatable, Codable, Sendable {
 }
 
 extension IdeaRecord {
+    /// 普通待办可选择按间隔再次出现，仍可保留所属项目和原标识。
+    var repeatDays: Int? { fixed?.untilDone == true ? fixed?.pattern.interval : nil }
+    var isRoutine: Bool { fixed != nil && repeatDays == nil }
+
     var validFixed: Bool {
         guard let fixed else { return true }
-        return entryKind == .todo && projectID == nil && TodoPlan.date(plannedDate) != nil && reminderAt == nil && fixed.valid
+        return entryKind == .todo && TodoPlan.date(plannedDate) != nil && fixed.valid &&
+            (fixed.untilDone == true || (projectID == nil && reminderAt == nil))
     }
 
     func scheduled(on date: Date) -> Bool {
-        guard deletedAt == nil, let fixed, fixed.enabled, let start = TodoPlan.date(plannedDate) else { return false }
+        guard deletedAt == nil, !completed, let fixed, fixed.enabled, let start = TodoPlan.date(plannedDate) else { return false }
         let cal = TodoPlan.calendar
         return fixed.pattern.next(from: date, start: start, calendar: cal) == cal.startOfDay(for: date)
     }
 
     func marked(on date: Date) -> Bool {
-        guard let fixed else { return completed }
+        guard isRoutine, let fixed else { return completed }
         return fixed.marks[TodoPlan.key(date)]?.done == true
     }
 }
 
 extension BoardRepository {
     var fixedTodos: [IdeaRecord] {
-        let all = todos.filter { $0.fixed != nil }
+        let all = todos.filter(\.isRoutine)
         return all.filter { $0.fixed?.enabled == true } + all.filter { $0.fixed?.enabled == false }
     }
 
@@ -117,9 +127,14 @@ extension BoardRepository {
     func todos(on date: Date, today: Date) -> [IdeaRecord] {
         let key = TodoPlan.key(date)
         let currentOrFuture = key >= TodoPlan.key(today)
-        let ordinary = todos.filter { $0.fixed == nil && $0.plannedDate == key }
+        let ordinary = todos.filter { item in
+            if item.isRoutine { return false }
+            guard item.repeatDays != nil else { return item.plannedDate == key }
+            if item.completed { return (item.doneAt.map(TodoPlan.key) ?? item.plannedDate) == key }
+            return currentOrFuture && item.scheduled(on: date)
+        }
         return ordinary + ideas.filter {
-            $0.fixed != nil && ($0.marked(on: date) || (currentOrFuture && $0.scheduled(on: date)))
+            $0.isRoutine && ($0.marked(on: date) || (currentOrFuture && $0.scheduled(on: date)))
         }
     }
 }

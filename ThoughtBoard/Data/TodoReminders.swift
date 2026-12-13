@@ -17,15 +17,17 @@ enum TodoReminders {
         let cal = TodoPlan.calendar
         let active = todos.filter { $0.entryKind == .todo && !$0.completed && $0.deletedAt == nil }
         let ordinary = active.compactMap { item -> (UUID, Date)? in
-            guard let date = item.reminderAt, date > now else { return nil }
+            guard item.fixed == nil, let date = item.reminderAt, date > now else { return nil }
             return (item.id, date)
         }
         let capacity = max(0, 60 - ordinary.count)
         guard capacity > 0 else { return ordinary }
         var rolling: [(UUID, Date)] = []
         for item in active {
-            guard let rule = item.fixed, rule.enabled, let minute = rule.minute,
-                  let start = TodoPlan.date(item.plannedDate) else { continue }
+            guard let rule = item.fixed, rule.enabled, let start = TodoPlan.date(item.plannedDate) else { continue }
+            // 循环待办沿用普通待办的时间，改期或关闭提醒沿用同一套合并规则。
+            let clock = item.reminderAt.map { cal.component(.hour, from: $0) * 60 + cal.component(.minute, from: $0) }
+            guard let minute = item.isRoutine ? rule.minute : clock else { continue }
             var cursor = now
             var count = 0
             while count < capacity, let day = rule.pattern.next(from: cursor, start: start, calendar: cal),

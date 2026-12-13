@@ -82,7 +82,7 @@ struct BoardSyncConflict: Identifiable, Codable, Equatable, Sendable {
 
 /// 首帧不含任何用户资料。先校验能力，再传请求和快照。
 struct SyncHello: Codable {
-    static let current = 5
+    static let current = 6
     let version: Int
     let hello: Bool
 

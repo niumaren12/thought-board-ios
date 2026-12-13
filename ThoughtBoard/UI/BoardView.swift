@@ -717,7 +717,7 @@ struct BoardView: View {
                 route = nil
             }
         case .idea(let id):
-            if let idea = editingIdea, idea.id == id, idea.fixed != nil {
+            if let idea = editingIdea, idea.id == id, idea.isRoutine {
                 FixedTodoEditor(repository: repository, original: idea)
             } else if let idea = editingIdea, idea.id == id {
                 IdeaEditSheet(idea: idea, projects: repository.projects, schedule: {
