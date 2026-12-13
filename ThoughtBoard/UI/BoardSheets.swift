@@ -414,12 +414,21 @@ struct ProjectEditSheet: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 HStack {
-                    Text(project == nil ? "新建项目" : "编辑项目").font(CosmosType.font(22, medium: true))
-                    Spacer()
-                    RoundControl(icon: "xmark", label: "关闭") {
+                    Button("取消") {
                         if dirty { confirmClosing = true } else { onClose() }
                     }
+                    .frame(minWidth: 44, minHeight: 44)
+                    .accessibilityIdentifier("project-edit-cancel")
+                    Spacer()
+                    if let deletion { removalButton(for: deletion) }
                 }
+                .overlay {
+                    Text(project == nil ? "新建项目" : "编辑项目").font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                        .padding(.horizontal, 74)
+                        .allowsHitTesting(false)
+                }
+                .buttonStyle(.plain)
                 VStack(alignment: .leading, spacing: 8) {
                     Text("项目名称").font(CosmosType.font(13)).foregroundStyle(Cosmos.secondary)
                     TextField("写个项目名称", text: $name)
@@ -460,16 +469,7 @@ struct ProjectEditSheet: View {
             .padding(22)
         }
         .scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let deletion {
-                removalButton(for: deletion)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 22)
-                    .padding(.vertical, 8)
-                    .background(Cosmos.surface)
-            }
-        }
-        .presentationDetents([.height(650), .large])
+        .presentationDetents([.height(390), .large])
         .presentationDragIndicator(.visible)
         .presentationBackground(Cosmos.surface)
         .interactiveDismissDisabled(dirty)
@@ -483,13 +483,13 @@ struct ProjectEditSheet: View {
         }
     }
 
-    /// 项目编辑表单保留原有入口，使用与首页和详情相同的确认。
+    /// 只有编辑已有项目时才显示删除入口。
     private func removalButton(for request: ProjectDeletion) -> some View {
         Button {
             focusName = false
             pendingDeletion = request
         } label: {
-            Label("删除项目", systemImage: "trash").font(CosmosType.font(14))
+            Text("删除项目").font(CosmosType.font(14))
                 .foregroundStyle(Cosmos.danger).frame(minHeight: 44)
                 .contentShape(Rectangle())
         }
@@ -528,121 +528,7 @@ struct ProjectEditSheet: View {
 }
 
 enum LocalMenuAction {
-    case close, openProject(UUID), deleteProject(UUID), newProject, trash, settings, export, about, sync, authorizeVoice
-}
-
-struct LocalMenuDrawer: View {
-    let repository: BoardRepository
-    let deletionError: String?
-    let action: (LocalMenuAction) -> Void
-    @Environment(\.colorSchemeContrast) private var contrast
-    @State private var reveal: ProjectSwipeReveal?
-
-    var body: some View {
-        let counts = Dictionary(grouping: repository.ideas.filter { $0.deletedAt == nil }, by: \.projectID)
-        VStack(alignment: .leading, spacing: 8) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("项目管理").font(.title2.bold())
-                        .accessibilityAddTraits(.isHeader)
-                    Spacer()
-                    RoundControl(icon: "xmark", label: "关闭") { action(.close) }
-                        .accessibilityIdentifier("menu-close")
-                }
-                Text("左滑项目可移入回收站")
-                    .font(CosmosType.font(13)).foregroundStyle(secondary)
-            }
-            .contentShape(Rectangle())
-            .simultaneousGesture(closeSwipe)
-            Divider().overlay(Cosmos.line)
-            GeometryReader { viewport in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 4) {
-                        ForEach(repository.projects) { project in
-                            projectRow(project, count: counts[project.id]?.count ?? 0)
-                        }
-                        Button { action(.newProject) } label: {
-                            Label("新建项目", systemImage: "plus").foregroundStyle(Cosmos.ink).frame(minHeight: 44)
-                        }
-                        .accessibilityIdentifier("new-project")
-                    }
-                    .frame(maxWidth: .infinity, minHeight: viewport.size.height, alignment: .topLeading)
-                    .background {
-                        Color.clear.contentShape(Rectangle()).gesture(closeSwipe)
-                    }
-                }
-                .scrollBounceBehavior(.basedOnSize)
-                .accessibilityIdentifier("drawer-projects")
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Divider().overlay(Cosmos.line)
-                menuRow("项目回收站", count: repository.deletedProjects.count) { action(.trash) }
-                    .accessibilityIdentifier("menu-project-trash")
-                if let deletionError {
-                    Text(deletionError).font(CosmosType.font(13)).foregroundStyle(Cosmos.danger)
-                }
-            }
-        }
-        .buttonStyle(.plain)
-        .font(CosmosType.font(15))
-        .foregroundStyle(Cosmos.ink)
-        .padding(.horizontal, 22)
-        .padding(.vertical, 10)
-        .background(Cosmos.surface)
-    }
-
-    private var secondary: Color { contrast == .increased ? Cosmos.accessibleInk : Cosmos.secondary }
-
-    private var closeSwipe: some Gesture {
-        DragGesture(minimumDistance: 16).onEnded { gesture in
-            let movement = gesture.translation
-            guard movement.width < -52, -movement.width > abs(movement.height) * 1.25 else { return }
-            action(.close)
-        }
-    }
-
-    /// 项目行复用轻字滑动。删除只打开与详情页共用的确认。
-    private func projectRow(_ project: ProjectRecord, count: Int) -> some View {
-        ProjectSwipeRow(
-            id: project.id, reveal: $reveal, rightSwipe: nil,
-            leftSwipe: .init(title: "删除", identifier: "menu-swipe-delete", width: 54,
-                             ink: Cosmos.danger, tracking: 0, action: { action(.deleteProject(project.id)) }),
-            animatesReveal: false
-        ) {
-            Button {
-                if reveal != nil { reveal = nil }
-                else { action(.openProject(project.id)) }
-            } label: {
-                HStack(spacing: 10) {
-                    Circle().fill(Cosmos.planet(project.colorToken)).frame(width: 12, height: 12)
-                    Text(project.name).lineLimit(1)
-                    Spacer(minLength: 4)
-                    Text(count.formatted()).monospacedDigit().foregroundStyle(secondary)
-                }
-                .frame(minHeight: 44)
-                .background(Cosmos.surface)
-                .contentShape(Rectangle())
-            }
-            .accessibilityLabel(project.name)
-            .accessibilityValue("\(count) 个念头")
-            .accessibilityIdentifier("menu-project-row")
-            .accessibilityAction(named: "显示删除") { reveal = .init(rowID: project.id, direction: .left) }
-        }
-    }
-
-    private func menuRow(_ name: String, count: Int? = nil, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack {
-                Text(name)
-                Spacer()
-                if let count { Text(count.formatted()).monospacedDigit().foregroundStyle(secondary) }
-                Image(systemName: "chevron.right").foregroundStyle(Cosmos.secondary)
-            }
-            .frame(minHeight: 44).contentShape(Rectangle())
-        }
-        .accessibilityLabel(name)
-        .accessibilityValue(count.map { "\($0) 个项目" } ?? "")
-    }
+    case close, openProject(UUID), editProject(UUID), newProject, trash, settings, export, about, sync, authorizeVoice
 }
 
 /// 未归类念头可以逐条恢复。项目内删除的念头仍在所属项目中管理。
@@ -963,16 +849,18 @@ struct SavePill: View {
 
 
 extension View {
-    /// 各入口共用同一组确认文案，取消只关闭弹窗。
+    /// 确认时展示实际项目名称和关联条数，取消只关闭弹窗。
     func projectDeletionAlert(_ request: Binding<ProjectDeletion?>, onConfirm: @escaping (ProjectDeletion) -> Void) -> some View {
-        alert("删除项目？", isPresented: Binding(
+        alert("删除「\(request.wrappedValue?.project.name ?? "")」？", isPresented: Binding(
             get: { request.wrappedValue != nil },
             set: { if !$0 { request.wrappedValue = nil } }
         ), presenting: request.wrappedValue) { item in
             Button("移入回收站", role: .destructive) { onConfirm(item) }
             Button("取消", role: .cancel) {}
         } message: { item in
-            Text(item.message)
+            Text(item.containsIdeas
+                 ? "项目里的 \(item.ideaCount) 条念头也会一起移入回收站。你可以在回收站恢复整个项目。"
+                 : "这是一个空项目。移入回收站后仍可恢复。")
         }
     }
 }

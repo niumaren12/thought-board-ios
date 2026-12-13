@@ -330,9 +330,9 @@ final class ThoughtBoardUITests: XCTestCase {
         continueAfterFailure = false
         let app = launchList(sample: "home-notes")
         revealTab(app, "书房")
-        named(homeProjects(app), "书房").press(forDuration: 0.9)
-        app.buttons["home-project-delete"].tap()
-        app.alerts["删除项目？"].buttons["移入回收站"].tap()
+        named(homeProjects(app), "书房").tap()
+        openProjectDeletion(in: app)
+        app.alerts["删除「书房」？"].buttons["移入回收站"].tap()
         app.buttons["home-menu"].tap()
         let trash = app.buttons["menu-trash"]
         XCTAssertTrue(trash.waitForExistence(timeout: 6))
@@ -628,11 +628,9 @@ final class ThoughtBoardUITests: XCTestCase {
         weekend.press(forDuration: 0.9)
         let pin = app.buttons["home-project-pin"]
         XCTAssertTrue(pin.waitForExistence(timeout: 4))
-        let remove = app.buttons["home-project-delete"]
-        XCTAssertTrue(remove.isHittable)
+        XCTAssertFalse(app.buttons["home-project-delete"].exists)
         XCTAssertGreaterThanOrEqual(pin.frame.width, 44)
         XCTAssertGreaterThanOrEqual(pin.frame.height, 44)
-        XCTAssertGreaterThanOrEqual(remove.frame.width, 44)
         capture("11a-标签长按菜单", in: app)
         pin.tap()
         XCTAssertEqual(homeProjects(app).firstMatch.label, "周末")
@@ -652,16 +650,9 @@ final class ThoughtBoardUITests: XCTestCase {
 
         let travel = named(homeProjects(app), "旅行准备")
         travel.press(forDuration: 0.8)
-        let removeProject = app.buttons["home-project-delete"]
-        XCTAssertTrue(removeProject.waitForExistence(timeout: 4))
-        capture("11b-项目标签长按菜单", in: app)
-        removeProject.tap()
-        let alert = app.alerts["删除项目？"]
-        XCTAssertTrue(alert.waitForExistence(timeout: 4))
-        XCTAssertTrue(alert.staticTexts["删除后，项目和里面的念头会移入回收站，可在回收站恢复。"].exists)
-        capture("11c-首页长按删除确认仅有已删除念头", in: app)
-        alert.buttons["取消"].tap()
-        XCTAssertTrue(travel.isHittable)
+        XCTAssertTrue(pin.waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["home-project-delete"].exists)
+        capture("11b-长按只保留置顶", in: app)
     }
 
     /// 真实长按拖放后核对列表和项目计数，再用右滑归类到首页以外的项目。
@@ -706,43 +697,26 @@ final class ThoughtBoardUITests: XCTestCase {
         capture("拖放04-非前四项目归类后置顶", in: app)
     }
 
-    func testDrawerLeftSwipeClosesFromHeaderAndBlankButRevealsRowDelete() {
+    func testProjectPanelBackAndCloseNeverRevealSwipeDelete() {
         continueAfterFailure = false
         let app = launchList(sample: "home-notes")
-        let close = app.buttons["menu-close"]
-        let greeting = app.staticTexts["home-greeting"]
         openHomeDrawer(app)
         let study = named(drawerProjects(app), "书房")
         XCTAssertTrue(study.waitForExistence(timeout: 5))
         study.swipeLeft()
-        let delete = app.buttons["menu-swipe-delete"]
-        XCTAssertTrue(delete.waitForExistence(timeout: 4))
-        XCTAssertTrue(close.exists)
-        capture("抽屉01-左滑项目行露出删除", in: app)
-        delete.tap()
-        XCTAssertTrue(app.alerts["删除项目？"].waitForExistence(timeout: 4))
-        app.alerts.buttons["取消"].tap()
+        XCTAssertFalse(app.buttons["menu-swipe-delete"].exists)
         XCTAssertTrue(study.exists)
-
-        func swipeLeft(at height: CGFloat) {
-            let origin = app.coordinate(withNormalizedOffset: .zero)
-            origin.withOffset(CGVector(dx: 218, dy: height - app.frame.minY))
-                .press(forDuration: 0.01, thenDragTo: origin.withOffset(CGVector(dx: 56, dy: height - app.frame.minY)))
-        }
-        swipeLeft(at: app.staticTexts["项目管理"].frame.midY)
-        XCTAssertTrue(greeting.waitForExistence(timeout: 4))
-        XCTAssertFalse(close.exists)
-        capture("抽屉02-标题区左滑回到首页", in: app)
-
-        openHomeDrawer(app)
-        let projects = app.scrollViews["drawer-projects"]
-        let newProject = app.buttons["new-project"]
-        XCTAssertTrue(newProject.waitForExistence(timeout: 4))
-        XCTAssertGreaterThan(projects.frame.maxY - newProject.frame.maxY, 30)
-        swipeLeft(at: (newProject.frame.maxY + projects.frame.maxY) / 2)
-        XCTAssertTrue(greeting.waitForExistence(timeout: 4))
-        XCTAssertFalse(close.exists)
-        capture("抽屉03-空白处左滑回到首页", in: app)
+        let create = app.buttons["new-project"]
+        let rows = app.scrollViews["drawer-projects"]
+        XCTAssertGreaterThanOrEqual(create.frame.minY, rows.frame.maxY)
+        XCTAssertGreaterThan(create.frame.midY, app.frame.midY)
+        capture("P21-底部项目管理", in: app)
+        app.buttons["menu-back"].tap()
+        XCTAssertTrue(app.buttons["menu-trash"].waitForExistence(timeout: 4))
+        app.buttons["menu-manage-projects"].tap()
+        app.buttons["menu-close"].tap()
+        XCTAssertTrue(app.staticTexts["home-greeting"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["menu-close"].exists)
     }
 
     func testHomeDragClassificationCanBeUndoneAndSurvivesRelaunch() {
@@ -972,7 +946,7 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertEqual(saved.value as? String, draft + "!")
     }
 
-    /// 项目详情和抽屉的确认共用同一文案，移入回收站后重开仍有效。
+    /// 项目内和底部管理面板都必须先进入编辑页，再次确认后才移入回收站。
     func testHomeActivityOrderAndMoveToProjectTrash() {
         continueAfterFailure = false
         let app = launchList(sample: "home-notes")
@@ -995,13 +969,14 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertEqual(drawerProjects(app).firstMatch.label, "书房")
         capture("06-排序-新增后排第一", in: app)
 
-        let warning = "删除后，项目和里面的念头会移入回收站，可在回收站恢复。"
-        let alert = app.alerts["删除项目？"]
+        let warning = "项目里的 5 条念头也会一起移入回收站。你可以在回收站恢复整个项目。"
+        let alert = app.alerts["删除「书房」？"]
         book.tap()
         openProjectDeletion(in: app)
         XCTAssertTrue(alert.staticTexts[warning].waitForExistence(timeout: 5))
         capture("07-详情入口-回收站确认", in: app)
         alert.buttons["取消"].tap()
+        app.buttons["project-edit-cancel"].tap()
         XCTAssertEqual(app.staticTexts["project-count"].label, "4 个念头 · 已删除 1")
         openProjectDeletion(in: app)
         alert.buttons["移入回收站"].tap()
@@ -1013,31 +988,37 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertEqual(trip.value as? String, "0 个念头")
         trip.tap()
         openProjectDeletion(in: app)
-        XCTAssertTrue(alert.staticTexts[warning].waitForExistence(timeout: 5))
-        alert.buttons["取消"].tap()
+        let tripAlert = app.alerts["删除「旅行准备」？"]
+        let tripWarning = "项目里的 1 条念头也会一起移入回收站。你可以在回收站恢复整个项目。"
+        XCTAssertTrue(tripAlert.staticTexts[tripWarning].waitForExistence(timeout: 5))
+        tripAlert.buttons["取消"].tap()
+        app.buttons["project-edit-cancel"].tap()
         app.buttons["返回"].tap()
         openHomeDrawer(app)
         trip.swipeLeft()
-        XCTAssertFalse(alert.exists)
+        XCTAssertFalse(app.buttons["menu-swipe-delete"].exists)
         XCTAssertFalse(app.buttons["project-actions"].exists)
-        app.buttons["menu-swipe-delete"].tap()
-        XCTAssertTrue(alert.staticTexts[warning].waitForExistence(timeout: 5))
-        capture("09-首页入口-仅有已删除念头", in: app)
-        alert.buttons["取消"].tap()
-        XCTAssertEqual(trip.value as? String, "0 个念头")
-        trip.swipeLeft()
-        app.buttons["menu-swipe-delete"].tap()
-        alert.buttons["移入回收站"].tap()
+        editFromPanel("旅行准备", in: app)
+        app.buttons["delete-project"].tap()
+        XCTAssertTrue(tripAlert.staticTexts[tripWarning].waitForExistence(timeout: 5))
+        capture("09-仅有已删除念头的项目", in: app)
+        tripAlert.buttons["取消"].tap()
+        app.buttons["delete-project"].tap()
+        tripAlert.buttons["移入回收站"].tap()
+        openHomeDrawer(app)
         XCTAssertFalse(trip.exists)
-        XCTAssertTrue(app.buttons["周末"].exists)
+        XCTAssertTrue(named(drawerProjects(app), "周末").exists)
 
         let empty = named(drawerProjects(app), "周日计划")
-        empty.swipeLeft()
-        app.buttons["menu-swipe-delete"].tap()
-        XCTAssertTrue(alert.staticTexts["确定将「周日计划」移入回收站？"].exists)
-        XCTAssertFalse(alert.staticTexts[warning].exists)
+        editFromPanel("周日计划", in: app)
+        app.buttons["delete-project"].tap()
+        let emptyAlert = app.alerts["删除「周日计划」？"]
+        XCTAssertTrue(emptyAlert.staticTexts["这是一个空项目。移入回收站后仍可恢复。"].exists)
+        XCTAssertFalse(emptyAlert.staticTexts[warning].exists)
         capture("10-空项目-常规确认", in: app)
-        alert.buttons["取消"].tap()
+        emptyAlert.buttons["取消"].tap()
+        app.buttons["project-edit-cancel"].tap()
+        openHomeDrawer(app)
         XCTAssertTrue(empty.exists)
 
         app.terminate()
@@ -1053,10 +1034,11 @@ final class ThoughtBoardUITests: XCTestCase {
     func testProjectTrashMoveSaveFailureAndRetry() {
         continueAfterFailure = false
         let app = launchProjectSample(failNextSave: true)
-        let alert = app.alerts["删除项目？"]
+        let alert = app.alerts["删除「书房」？"]
         openProjectDeletion(in: app)
         alert.buttons["移入回收站"].tap()
         XCTAssertTrue(app.staticTexts["没能保存，请再试一次。"].waitForExistence(timeout: 6))
+        app.buttons["project-edit-cancel"].tap()
         XCTAssertEqual(app.staticTexts["project-count"].label, "3 个念头 · 已删除 1")
         capture("12-移入回收站保存故障与回滚", in: app)
         openProjectDeletion(in: app)
@@ -1065,17 +1047,18 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertFalse(app.buttons["书房"].exists)
     }
 
-    /// 首页长按进入回收站，核对两种选择器、重开和恢复原有念头状态。
+    /// 从编辑页移入回收站，核对两种选择器、重开和恢复原有念头状态。
     func testProjectTrashFromHomeRestoresAfterRelaunch() {
         continueAfterFailure = false
         let app = launchList(sample: "home-notes")
-        let entry = app.buttons["menu-project-trash"]
+        let entry = app.buttons["menu-trash"]
         let back = app.buttons["trash-back"]
         let empty = app.staticTexts["trash-empty"]
-        openHomeDrawer(app)
-        XCTAssertEqual(entry.label, "项目回收站")
+        app.buttons["home-menu"].tap()
+        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+        XCTAssertEqual(entry.label, "回收站")
         XCTAssertEqual(entry.value as? String, "0 个项目")
-        capture("01-左侧菜单回收站零计数", in: app)
+        capture("01-底部菜单回收站零计数", in: app)
         entry.tap()
         XCTAssertTrue(empty.waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["trash-title"].label, "项目回收站")
@@ -1087,13 +1070,14 @@ final class ThoughtBoardUITests: XCTestCase {
         revealTab(app, "书房")
         let book = named(homeProjects(app), "书房")
         XCTAssertTrue(book.waitForExistence(timeout: 5))
-        book.press(forDuration: 0.8)
-        app.buttons["home-project-delete"].tap()
-        let alert = app.alerts["删除项目？"]
+        book.tap()
+        openProjectDeletion(in: app)
+        let alert = app.alerts["删除「书房」？"]
         XCTAssertTrue(alert.waitForExistence(timeout: 4))
-        XCTAssertTrue(alert.staticTexts["删除后，项目和里面的念头会移入回收站，可在回收站恢复。"].exists)
-        capture("03-首页长按移入回收站确认", in: app)
+        XCTAssertTrue(alert.staticTexts["项目里的 4 条念头也会一起移入回收站。你可以在回收站恢复整个项目。"].exists)
+        capture("03-编辑页移入回收站确认", in: app)
         alert.buttons["移入回收站"].tap()
+        XCTAssertTrue(app.buttons["home-menu"].waitForExistence(timeout: 6))
         XCTAssertFalse(book.exists)
 
         let note = homeIdeas(app).firstMatch
@@ -1113,6 +1097,7 @@ final class ThoughtBoardUITests: XCTestCase {
         app.launch()
         openHomeDrawer(app)
         XCTAssertFalse(named(drawerProjects(app), "书房").exists)
+        app.buttons["menu-back"].tap()
         XCTAssertEqual(entry.value as? String, "1 个项目")
         entry.tap()
         let row = named(trashRows(app), "书房")
@@ -1140,8 +1125,9 @@ final class ThoughtBoardUITests: XCTestCase {
 
         app.terminate()
         app.launch()
-        openHomeDrawer(app)
+        app.buttons["home-menu"].tap()
         XCTAssertEqual(entry.value as? String, "0 个项目")
+        app.buttons["menu-manage-projects"].tap()
         let restoredBook = named(drawerProjects(app), "书房")
         XCTAssertTrue(restoredBook.isHittable)
         restoredBook.tap()
@@ -1159,19 +1145,21 @@ final class ThoughtBoardUITests: XCTestCase {
         openHomeDrawer(app)
         for name in ["周日计划", "书房", "旅行准备"] {
             let project = named(drawerProjects(app), name)
-            project.swipeLeft()
-            app.buttons["menu-swipe-delete"].tap()
-            let alert = app.alerts["删除项目？"]
+            editFromPanel(name, in: app)
+            app.buttons["delete-project"].tap()
+            let alert = app.alerts["删除「\(name)」？"]
             XCTAssertTrue(alert.waitForExistence(timeout: 4))
             if name == "周日计划" {
-                XCTAssertTrue(alert.staticTexts["确定将「周日计划」移入回收站？"].exists)
+                XCTAssertTrue(alert.staticTexts["这是一个空项目。移入回收站后仍可恢复。"].exists)
             }
             alert.buttons["移入回收站"].tap()
+            openHomeDrawer(app)
             XCTAssertFalse(project.exists)
         }
-        let entry = app.buttons["menu-project-trash"]
+        app.buttons["menu-back"].tap()
+        let entry = app.buttons["menu-trash"]
         XCTAssertEqual(entry.value as? String, "3 个项目")
-        capture("09-左侧菜单回收站计数", in: app)
+        capture("09-底部菜单回收站计数", in: app)
         entry.tap()
         let rows = trashRows(app)
         XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 5))
@@ -1218,10 +1206,11 @@ final class ThoughtBoardUITests: XCTestCase {
         app.terminate()
         app.launch()
         openHomeDrawer(app)
-        XCTAssertEqual(entry.value as? String, "0 个项目")
         XCTAssertFalse(named(drawerProjects(app), "旅行准备").exists)
         XCTAssertFalse(named(drawerProjects(app), "书房").exists)
         XCTAssertTrue(named(drawerProjects(app), "日常").exists)
+        app.buttons["menu-back"].tap()
+        XCTAssertEqual(entry.value as? String, "0 个项目")
         entry.tap()
         XCTAssertTrue(app.staticTexts["trash-empty"].waitForExistence(timeout: 4))
         capture("14-清空后重开仍为空", in: app)
@@ -1412,7 +1401,17 @@ final class ThoughtBoardUITests: XCTestCase {
         let menu = app.buttons["project-actions"]
         XCTAssertTrue(menu.waitForExistence(timeout: 5))
         menu.tap()
-        app.buttons["删除项目"].tap()
+        XCTAssertFalse(app.buttons["删除项目"].exists)
+        app.buttons["project-edit"].tap()
+        XCTAssertTrue(app.buttons["delete-project"].waitForExistence(timeout: 4))
+        app.buttons["delete-project"].tap()
+    }
+
+    private func editFromPanel(_ name: String, in app: XCUIApplication) {
+        let button = named(app.buttons.matching(identifier: "menu-edit-project"), "编辑" + name)
+        XCTAssertTrue(button.waitForExistence(timeout: 5))
+        button.tap()
+        XCTAssertTrue(app.buttons["delete-project"].waitForExistence(timeout: 5))
     }
 
     private func assertEditControls(_ app: XCUIApplication, editor: XCUIElement, mic: XCUIElement,
@@ -1586,7 +1585,7 @@ final class ThoughtBoardUITests: XCTestCase {
         entry.tap()
         openProjectCopy(in: app)
         XCTAssertTrue(app.buttons["copy-project-all"].waitForExistence(timeout: 4))
-        for identifier in ["copy-project-all", "copy-project-active", "copy-project-ideas"] {
+        for identifier in ["copy-project-all", "copy-project-ideas", "project-edit"] {
             let option = app.buttons[identifier]
             for _ in 0..<4 {
                 if option.isHittable { break }
@@ -1598,7 +1597,7 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertTrue(app.buttons["project-actions"].waitForExistence(timeout: 4))
     }
 
-    /// 空白区域可以右滑打开抽屉，新建表单回到首页后可在抽屉看到项目。
+    /// 空白区域右滑打开菜单，新建后回到首页可重新进入项目管理。
     func testDeltaHomeMenuAndNewProject() {
         continueAfterFailure = false
         let app = launchList()
@@ -1608,13 +1607,14 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertTrue(app.textFields["project-name"].waitForExistence(timeout: 4))
         XCTAssertFalse(app.staticTexts["取个短名，让它轻轻停住。"].exists)
         capture("01-新建项目无圆预览", in: app)
-        app.buttons["关闭"].tap()
+        XCTAssertFalse(app.buttons["delete-project"].exists)
+        app.buttons["project-edit-cancel"].tap()
         swipeOpenHomeDrawer(app)
-        XCTAssertTrue(app.buttons["menu-project-trash"].exists)
+        XCTAssertTrue(app.buttons["menu-back"].exists)
         XCTAssertFalse(app.staticTexts["轻柔漂浮"].exists)
         XCTAssertFalse(app.buttons["未归类念头"].exists)
         capture("09-空白处右滑打开项目菜单", in: app)
-        app.buttons["关闭项目菜单"].tap()
+        app.buttons["menu-close"].tap()
         XCTAssertFalse(app.buttons["menu-close"].exists)
         openHomeDrawer(app)
         app.buttons["new-project"].tap()
@@ -1732,21 +1732,25 @@ final class ThoughtBoardUITests: XCTestCase {
         let input = app.textViews["project-idea-input"]
         openProjectCopy(in: app)
         XCTAssertGreaterThanOrEqual(all.frame.height, 44)
-        XCTAssertLessThan(all.frame.midX, active.frame.midX)
-        XCTAssertLessThan(active.frame.midX, ideas.frame.midX)
-        capture("20-项目详情空稿直接复制", in: app)
+        XCTAssertLessThan(ideas.frame.midY, all.frame.midY)
+        XCTAssertEqual(all.label, "复制全部")
+        capture("20-更多复制选项", in: app)
         all.tap()
         XCTAssertTrue(app.staticTexts["已复制 4 条念头"].waitForExistence(timeout: 3))
+        XCTAssertTrue(active.waitForExistence(timeout: 4))
+        XCTAssertGreaterThanOrEqual(active.frame.height, 44)
+        capture("P21-项目轻量复制", in: app)
         active.tap()
         XCTAssertTrue(app.staticTexts["已复制 3 条念头"].waitForExistence(timeout: 3))
         let toast = app.staticTexts["已复制 3 条念头"]
         let gone = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !toast.exists }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed)
+        openProjectCopy(in: app)
         ideas.tap()
         XCTAssertTrue(toast.waitForExistence(timeout: 3))
         input.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-        XCTAssertTrue(ideas.isHittable)
+        XCTAssertTrue(active.isHittable)
         capture("21-键盘打开空稿仍显示复制", in: app)
         input.typeText("x")
         XCTAssertFalse(all.exists)
@@ -1754,7 +1758,7 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertFalse(ideas.exists)
         capture("22-键盘打开有稿隐藏复制", in: app)
         input.typeText(XCUIKeyboardKey.delete.rawValue)
-        XCTAssertTrue(ideas.waitForExistence(timeout: 4))
+        XCTAssertTrue(active.waitForExistence(timeout: 4))
         XCTAssertTrue(app.keyboards.firstMatch.exists)
     }
 
@@ -1830,11 +1834,11 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(actionMenu.frame.width, 44)
         XCTAssertGreaterThanOrEqual(actionMenu.frame.height, 44)
         actionMenu.tap()
-        let remove = app.buttons["删除项目"]
-        XCTAssertTrue(remove.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["project-edit"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["删除项目"].exists)
         XCTAssertFalse(app.buttons["选择"].exists)
         XCTAssertFalse(app.buttons["复制"].exists)
-        capture("01-项目三个点仅删除项目", in: app)
+        capture("01-更多菜单有编辑和复制", in: app)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5)).tap()
 
         let delete = app.buttons["project-batch-delete"]
@@ -2051,8 +2055,12 @@ final class ThoughtBoardUITests: XCTestCase {
     }
 
     private func openProjectCopy(in app: XCUIApplication) {
+        let active = app.buttons["copy-project-active"]
+        XCTAssertTrue(active.waitForExistence(timeout: 5))
+        XCTAssertTrue(active.isHittable)
+        XCTAssertFalse(app.buttons["copy-project-all"].exists)
+        app.buttons["project-actions"].tap()
         XCTAssertTrue(app.buttons["copy-project-all"].waitForExistence(timeout: 4))
-        XCTAssertTrue(app.buttons["copy-project-active"].isHittable)
         XCTAssertTrue(app.buttons["copy-project-ideas"].isHittable)
     }
 
@@ -2222,10 +2230,14 @@ final class ThoughtBoardUITests: XCTestCase {
         let heading = app.descendants(matching: .any)["project-header"].firstMatch
         heading.tap()
         XCTAssertTrue(app.textFields["project-name"].waitForExistence(timeout: 5))
-        app.buttons["delete-project"].tap()
-        let alert = app.alerts["删除项目？"]
+        let remove = app.buttons["delete-project"]
+        XCTAssertGreaterThan(remove.frame.midX, app.frame.midX)
+        XCTAssertLessThan(remove.frame.midY, app.textFields["project-name"].frame.minY)
+        capture("P21-编辑项目右上角删除", in: app)
+        remove.tap()
+        let alert = app.alerts["删除「书房」？"]
         XCTAssertTrue(alert.waitForExistence(timeout: 5))
-        XCTAssertTrue(alert.staticTexts["删除后，项目和里面的念头会移入回收站，可在回收站恢复。"].exists)
+        XCTAssertTrue(alert.staticTexts["项目里的 4 条念头也会一起移入回收站。你可以在回收站恢复整个项目。"].exists)
         alert.buttons["取消"].tap()
         XCTAssertTrue(app.buttons["delete-project"].isHittable)
         app.buttons["delete-project"].tap()
@@ -2233,7 +2245,8 @@ final class ThoughtBoardUITests: XCTestCase {
         alert.buttons["移入回收站"].tap()
         openHomeDrawer(app)
         XCTAssertFalse(named(drawerProjects(app), "书房").exists)
-        XCTAssertEqual(app.buttons["menu-project-trash"].value as? String, "1 个项目")
+        app.buttons["menu-back"].tap()
+        XCTAssertEqual(app.buttons["menu-trash"].value as? String, "1 个项目")
     }
 
     /// 滚过至少三屏后，键盘、逐行回看、连续转写与最终保存沿用同一份草稿。

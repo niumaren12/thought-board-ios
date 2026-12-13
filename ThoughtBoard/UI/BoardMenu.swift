@@ -10,41 +10,111 @@ private func syncSummary(_ sync: BoardSyncSession?) -> String {
     return sync.paired ? "已配对" : "未配对"
 }
 
-/// 首页底部菜单，项目管理仍由原项目抽屉处理。
+/// 入口和项目管理共用底部面板。项目少时按内容收起，项目多时仅滚动列表。
 struct BoardMenu: View {
-    let projectTrashCount: Int
-    let ideaTrashCount: Int
+    let repository: BoardRepository
     let sync: BoardSyncSession?
-    let manage: () -> Void
     let action: (LocalMenuAction) -> Void
+    @State private var managing = false
+    @ScaledMetric private var rowHeight: CGFloat = 54
+    private var projectTrashCount: Int { repository.deletedProjects.count }
+    private var ideaTrashCount: Int { repository.deletedIdeas(in: nil).count }
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            Button { action(.close) } label: {
-                Cosmos.ink.opacity(0.45).ignoresSafeArea().contentShape(Rectangle())
+        GeometryReader { geometry in
+            ZStack(alignment: .bottom) {
+                Button { action(.close) } label: {
+                    Cosmos.ink.opacity(0.45).ignoresSafeArea().contentShape(Rectangle())
+                }
+                .accessibilityLabel("关闭菜单")
+                VStack(spacing: 0) {
+                    Capsule().fill(Cosmos.color(0xD9D8E0)).frame(width: 40, height: 5)
+                        .frame(maxWidth: .infinity, minHeight: 32)
+                        .contentShape(Rectangle())
+                        .gesture(DragGesture().onEnded { if $0.translation.height > 36 { action(.close) } })
+                        .accessibilityHidden(true)
+                    if managing {
+                        projectPanel(height: geometry.size.height)
+                    } else {
+                        ViewThatFits(in: .vertical) {
+                            panel.fixedSize(horizontal: false, vertical: true)
+                            ScrollView { panel }
+                        }
+                    }
+                }
+                .background {
+                    UnevenRoundedRectangle(topLeadingRadius: 28, topTrailingRadius: 28)
+                        .fill(.white).ignoresSafeArea(edges: .bottom)
+                }
             }
-            .accessibilityLabel("关闭菜单")
-            ViewThatFits(in: .vertical) {
-                panel.fixedSize(horizontal: false, vertical: true)
-                ScrollView { panel }
-            }
-            .background {
-                UnevenRoundedRectangle(topLeadingRadius: 28, topTrailingRadius: 28)
-                    .fill(.white).ignoresSafeArea(edges: .bottom)
-            }
+            .buttonStyle(.plain)
+            .accessibilityAction(.escape) { action(.close) }
         }
-        .buttonStyle(.plain)
-        .accessibilityAction(.escape) { action(.close) }
+    }
+
+    @ViewBuilder
+    private func projectPanel(height: CGFloat) -> some View {
+        let counts = Dictionary(grouping: repository.ideas.filter { $0.deletedAt == nil }, by: \.projectID)
+        let projects = repository.projects
+        VStack(spacing: 8) {
+            HStack {
+                RoundControl(icon: "chevron.left", label: "返回菜单") { managing = false }
+                    .accessibilityIdentifier("menu-back")
+                Spacer()
+                Text("项目管理").font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer()
+                RoundControl(icon: "xmark", label: "关闭项目菜单") { action(.close) }
+                    .accessibilityIdentifier("menu-close")
+            }
+            if !projects.isEmpty {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(projects) { project in
+                            let count = counts[project.id]?.count ?? 0
+                            HStack(spacing: 6) {
+                                // 点按才进入项目。横滑越过整行时不响应按钮松手动作。
+                                HStack {
+                                    Circle().fill(Cosmos.planet(project.colorToken)).frame(width: 13, height: 13)
+                                    Text(project.name).lineLimit(2)
+                                    Spacer(minLength: 4)
+                                    Text("\(count) 条").font(.subheadline).foregroundStyle(Cosmos.secondary)
+                                }
+                                .frame(maxWidth: .infinity, minHeight: max(44, rowHeight))
+                                .contentShape(Rectangle())
+                                .onTapGesture { action(.openProject(project.id)) }
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityAddTraits(.isButton)
+                                .accessibilityAction { action(.openProject(project.id)) }
+                                .accessibilityLabel(project.name)
+                                .accessibilityValue("\(count) 个念头")
+                                .accessibilityIdentifier("menu-project-row")
+                                Button { action(.editProject(project.id)) } label: {
+                                    Image(systemName: "pencil").frame(width: 44, height: 44).contentShape(Rectangle())
+                                }
+                                .accessibilityLabel("编辑\(project.name)")
+                                .accessibilityIdentifier("menu-edit-project")
+                            }
+                        }
+                    }
+                }
+                .frame(height: min(max(44, rowHeight) * CGFloat(projects.count), max(44, (height - 175) * 0.72)))
+                .scrollBounceBehavior(.basedOnSize)
+                .accessibilityIdentifier("drawer-projects")
+            }
+            Button { action(.newProject) } label: {
+                Label("新建项目", systemImage: "plus").font(.headline)
+                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .foregroundStyle(.white).background(Cosmos.ink, in: Capsule())
+            }
+            .accessibilityIdentifier("new-project")
+        }
+        .foregroundStyle(Cosmos.ink)
+        .padding(.horizontal, 22).padding(.bottom, 8)
     }
 
     private var panel: some View {
         VStack(spacing: 0) {
-            Capsule().fill(Cosmos.color(0xD9D8E0)).frame(width: 40, height: 5)
-                .frame(maxWidth: .infinity, minHeight: 32)
-                .contentShape(Rectangle())
-                .gesture(DragGesture().onEnded { if $0.translation.height > 36 { action(.close) } })
-                .accessibilityHidden(true)
-            row("项目管理", "folder", perform: manage)
+            row("项目管理", "folder") { managing = true }
                 .accessibilityIdentifier("menu-manage-projects")
             row("回收站", "trash", value: "\(projectTrashCount + ideaTrashCount)") { action(.trash) }
                 .accessibilityValue(ideaTrashCount == 0 ? "\(projectTrashCount) 个项目"
@@ -76,6 +146,7 @@ struct BoardMenu: View {
             .frame(minHeight: 56)
             .contentShape(Rectangle())
         }
+        .accessibilityLabel(title)
     }
 }
 

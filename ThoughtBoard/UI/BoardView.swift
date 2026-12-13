@@ -10,14 +10,10 @@ struct BoardView: View {
     @AppStorage(VoiceCaptureState.QuickCaptureTiming.pauseAutoStopPreferenceKey)
     private var pauseAutoStop = VoiceCaptureState.QuickCaptureTiming.pauseAutoStopDefault
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.displayScale) private var displayScale
     @State private var path: [BoardDestination] = []
     @State private var route: BoardRoute?
     @State private var editingIdea: IdeaRecord?
     @State private var showsMenu = false
-    @State private var managesProjects = false
-    @State private var menuDeletionError: String?
-    @State private var pendingDeletion: ProjectDeletion?
     @State private var homeReveal: ProjectSwipeReveal?
     @State private var homeDragScope = UUID()
     @State private var homeDropProject: UUID?
@@ -61,7 +57,6 @@ struct BoardView: View {
                                 project: project, repository: repository, capture: drafts[id], lastSave: $lastProjectSave,
                                 onEditIdea: openIdea, onEditProject: { route = .project(id) },
                                 onMoveToUnclassified: moveToUnclassified,
-                                onDeleteProject: { pendingDeletion = repository.deletionRequest(for: id) },
                                 onNotice: { message, undo in show(message, undo: undo) }, notice: notice
                             )
                         } else {
@@ -112,13 +107,6 @@ struct BoardView: View {
             }
         }
         .tint(appearance.accent)
-        .projectDeletionAlert($pendingDeletion) { request in
-            do { try deleteProject(request) }
-            catch {
-                if showsMenu { menuDeletionError = error.localizedDescription }
-                else { show(error.localizedDescription) }
-            }
-        }
         .sheet(item: $route, content: sheet)
         .fileExporter(isPresented: $showingExporter, document: exportDocument,
                       contentType: .json, defaultFilename: exportName) { result in
@@ -166,13 +154,7 @@ struct BoardView: View {
         .accessibilityHidden(showsMenu || homeCapture?.isQuickCapture == true)
         .overlay {
             if showsMenu {
-                if managesProjects {
-                    menuDrawer
-                } else {
-                    BoardMenu(projectTrashCount: repository.deletedProjects.count,
-                              ideaTrashCount: repository.deletedIdeas(in: nil).count, sync: sync,
-                              manage: { managesProjects = true }, action: handleMenu)
-                }
+                BoardMenu(repository: repository, sync: sync, action: handleMenu)
             }
         }
         .overlay {
@@ -227,6 +209,16 @@ struct BoardView: View {
                     if let notice, !homeDockExpanded {
                         QuietNotice(text: notice.text, actionLabel: notice.actionLabel, action: notice.action)
                     }
+                    if !keyboardVisible && !homeDockExpanded {
+                        BoardTabs(organizing: false) {
+                            homeCardMenu = nil
+                            homeReveal = nil
+                            homeInputFocused = false
+                            organizing = true
+                        }
+                        .padding(.bottom, 8)
+                        .disabled(homeCapture?.isCapturing == true)
+                    }
                     if let homeCapture {
                         InputDock(placeholder: appearance.placeholder, capture: homeCapture, onFocus: { focused in
                             homeInputFocused = focused
@@ -236,15 +228,6 @@ struct BoardView: View {
                         onExpanded: { homeDockExpanded = $0 }, alwaysShowsSend: false)
                     }
                 }
-            }
-            if !keyboardVisible {
-                BoardTabs(organizing: false) {
-                    homeCardMenu = nil
-                    homeReveal = nil
-                    homeInputFocused = false
-                    organizing = true
-                }
-                .disabled(homeCapture?.isCapturing == true)
             }
         }
         .overlay(alignment: .leading) { menuSwipeSurface.frame(width: 18).accessibilityHidden(true) }
@@ -385,9 +368,6 @@ struct BoardView: View {
         .accessibilityAction(named: project.pinnedAt == nil ? "置顶" : "取消置顶") {
             toggleProjectPin(project)
         }
-        .accessibilityAction(named: "删除") {
-            pendingDeletion = repository.deletionRequest(for: project.id)
-        }
         .anchorPreference(key: HomeCardMenuAnchor.self, value: .bounds) {
             [project.id: $0]
         }
@@ -415,10 +395,10 @@ struct BoardView: View {
         }
     }
 
-    /// 动作横向并排，菜单外框与触发卡片等宽且不超过其高度。
+    /// 长按项目标签仅置顶或取消置顶。
     private func homeCardActions(_ project: ProjectRecord, card: CGRect, viewport: CGSize) -> some View {
         let height: CGFloat = 48
-        let width = min(176, viewport.width)
+        let width = min(104, viewport.width)
         let below = card.maxY + 5
         let origin = below + height <= viewport.height ? below : max(0, card.minY - height - 5)
         return ZStack(alignment: .topLeading) {
@@ -438,15 +418,6 @@ struct BoardView: View {
                     homeCardActionLabel(project.pinnedAt == nil ? "置顶" : "取消置顶", color: Cosmos.ink)
                 }
                 .accessibilityIdentifier("home-project-pin")
-                Rectangle().fill(Cosmos.line).frame(width: 1 / displayScale, height: 28)
-                    .accessibilityHidden(true)
-                Button(role: .destructive) {
-                    homeCardMenu = nil
-                    pendingDeletion = repository.deletionRequest(for: project.id)
-                } label: {
-                    homeCardActionLabel("删除", color: Cosmos.danger)
-                }
-                .accessibilityIdentifier("home-project-delete")
             }
             .buttonStyle(.plain)
             .frame(width: width, height: height)
@@ -506,31 +477,6 @@ struct BoardView: View {
         }
     }
 
-    /// 模态抽屉在右侧留出原首页，可用关闭按钮或点击遮罩收起。
-    private var menuDrawer: some View {
-        GeometryReader { available in
-            let drawerWidth = min(330, max(0, available.size.width - 48))
-            ZStack(alignment: .leading) {
-                Button { showsMenu = false } label: {
-                    Color.clear
-                        .frame(width: available.size.width - drawerWidth)
-                        .frame(maxHeight: .infinity)
-                        .background { Color.black.opacity(0.22).ignoresSafeArea(.container, edges: [.top, .bottom, .trailing]) }
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("关闭项目菜单")
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                LocalMenuDrawer(repository: repository, deletionError: menuDeletionError, action: handleMenu)
-                    .frame(width: drawerWidth)
-                    .background {
-                        Cosmos.surface.ignoresSafeArea(.container, edges: [.top, .bottom, .leading])
-                    }
-                    .accessibilityAction(.escape) { showsMenu = false }
-            }
-        }
-    }
-
     /// 在卡片以外的区域沿用右滑开菜单，纵向拖动留给列表。
     @ViewBuilder
     private var menuSwipeSurface: some View {
@@ -552,10 +498,8 @@ struct BoardView: View {
     private func openMenu() {
         homeCardMenu = nil
         homeReveal = nil
-        menuDeletionError = nil
         homeCapture?.interrupted()
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-        managesProjects = false
         showsMenu = true
     }
 
@@ -570,7 +514,7 @@ struct BoardView: View {
     /// 只在前台消费系统请求，在现有首页编辑器内开始录音或唤起键盘。
     private func openQuickCaptureIfReady() {
         guard scenePhase == .active, let mode = quickCapture.take() else { return }
-        guard route == nil, !showingExporter, pendingDeletion == nil else {
+        guard route == nil, !showingExporter else {
             show("请先完成当前操作，再打开快记。")
             return
         }
@@ -637,14 +581,10 @@ struct BoardView: View {
 
     /// 新建、项目导航和本机设置沿用原入口。
     private func handleMenu(_ action: LocalMenuAction) {
-        if case .deleteProject(let id) = action {
-            menuDeletionError = nil
-            pendingDeletion = repository.deletionRequest(for: id)
-            return
-        }
         showsMenu = false
         switch action {
-        case .close, .deleteProject: break
+        case .close: break
+        case .editProject(let id): route = .project(id)
         case .openProject(let id): path.append(.project(id))
         case .settings: path.append(.settings)
         case .trash: path.append(.trash)

@@ -25,7 +25,6 @@ struct ProjectDetail: View {
     let onEditIdea: (UUID) -> Void
     let onEditProject: () -> Void
     let onMoveToUnclassified: (IdeaRecord) -> Void
-    let onDeleteProject: () -> Void
     let onNotice: (String, (() -> Void)?) -> Void
     let notice: Notice?
 
@@ -288,11 +287,18 @@ struct ProjectDetail: View {
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 0) {
-                projectMenuItem("删除项目", role: .destructive) {
+                projectMenuItem("编辑项目", icon: "pencil", id: "project-edit") {
                     capture?.interrupted()
                     swipeReveal = nil
-                    onDeleteProject()
+                    onEditProject()
                 }
+                projectMenuItem("只复制想法", icon: "doc.on.doc", id: "copy-project-ideas") {
+                    copyProject(.ideas)
+                }
+                projectMenuItem("复制全部", icon: "doc.on.doc.fill", id: "copy-project-all") {
+                    copyProject(.all)
+                }
+                .accessibilityHint("包含已删除的念头")
             }
             .fixedSize(horizontal: true, vertical: false)
             .background(Cosmos.surface, in: RoundedRectangle(cornerRadius: 14))
@@ -307,18 +313,20 @@ struct ProjectDetail: View {
         }
     }
 
-    /// 菜单统一保留足够的触摸范围，危险操作同时有角色和颜色提示。
-    private func projectMenuItem(_ title: String, role: ButtonRole? = nil, action: @escaping () -> Void) -> some View {
-        Button(role: role) {
+    /// 菜单按最长一行的文字和图标定宽。
+    private func projectMenuItem(_ title: String, icon: String, id: String,
+                                 action: @escaping () -> Void) -> some View {
+        Button {
             showsProjectActions = false
             action()
         } label: {
-            Text(title).font(CosmosType.font(15)).foregroundStyle(role == .destructive ? Cosmos.danger : Cosmos.ink)
+            Label(title, systemImage: icon).font(.subheadline).foregroundStyle(Cosmos.ink)
                 .padding(.horizontal, 14)
-                .frame(minWidth: 60, maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
     }
 
     /// 离开多选后恢复原列表、已删除区和输入草稿。
@@ -567,26 +575,15 @@ struct ProjectDetail: View {
         }
     }
 
-    /// 空草稿时在输入栏上方提供三种直接复制。标签可在窄屏或大字号下自然换行。
+    /// 空稿时只保留轻量的常用复制入口，视觉收窄但触控高度不缩小。
     private var copyButtons: some View {
-        HStack(spacing: 8) {
-            copyOption("复制全部（包括已删除）", id: "copy-project-all", scope: .all)
-            copyOption("复制项目和想法", id: "copy-project-active", scope: .active)
-            copyOption("只复制想法", id: "copy-project-ideas", scope: .ideas)
-        }
-        .padding(.horizontal, 22)
-    }
-
-    private func copyOption(_ title: String, id: String, scope: ProjectCopyScope) -> some View {
-        Button { copyProject(scope) } label: {
-            Text(title).font(.footnote).foregroundStyle(Cosmos.color(ThemeTokens.Color.secondaryText))
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .contentShape(Rectangle())
+        Button { copyProject(.active) } label: {
+            Label("复制项目和想法", systemImage: "doc.on.doc")
+                .font(.footnote).foregroundStyle(Cosmos.secondary)
+                .frame(minHeight: 44).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier(id)
+        .accessibilityIdentifier("copy-project-active")
     }
 
     /// 写入剪贴板并立即播报提示。提示沿用页面现有的三秒寿命。
