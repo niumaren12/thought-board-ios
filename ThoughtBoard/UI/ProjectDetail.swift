@@ -33,6 +33,9 @@ struct ProjectDetail: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(BoardAppearance.self) private var appearance
+    @ScaledMetric(relativeTo: .title) private var titleSize: CGFloat = 30
+    @ScaledMetric private var ideaSize: CGFloat = 15
     @State private var showsDeleted = false
     @State private var purging: IdeaRecord?
     @State private var swipeReveal: ProjectSwipeReveal?
@@ -61,7 +64,7 @@ struct ProjectDetail: View {
         VStack(spacing: 0) {
             ScrollViewReader { scroll in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
+                    LazyVStack(alignment: .leading, spacing: 10) {
                         header(activeCount: active.count, deletedCount: deleted.count)
                             .id(RowIdentity.header)
                         ForEach(Array(active.enumerated()), id: \.element.id) { index, idea in
@@ -104,11 +107,18 @@ struct ProjectDetail: View {
             if let notice, !dockExpanded {
                 QuietNotice(text: notice.text, actionLabel: notice.actionLabel, action: notice.action)
             }
+            // 使用复制栏实际高度为多选保留空间，防止列表在底部因可视区域变大而跳行。
+            if !dockHasContent, capture?.draft.text.isEmpty == true {
+                if batchSelection == nil {
+                    copyButtons
+                } else {
+                    copyButtons.hidden().allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
             if let batchSelection {
                 batchBar(active: active, selection: batchSelection)
             } else if let capture {
-                if !dockHasContent && capture.draft.text.isEmpty { copyButtons }
-                InputDock(placeholder: "为\(project.name)添个念头…", capture: capture,
+                InputDock(placeholder: "在「\(project.name)」里记一个念头…", capture: capture,
                           onFocus: { _ in },
                           maximumHeight: dockAvailableHeight - 8,
                           upperContentHeight: notice == nil ? 0 : 52,
@@ -122,11 +132,11 @@ struct ProjectDetail: View {
         .overlay(alignment: .topTrailing) {
             if showsProjectActions { projectMenuOverlay }
         }
-        .background(Cosmos.canvas.ignoresSafeArea())
+        .background(appearance.background.ignoresSafeArea())
         .navigationBarBackButtonHidden()
         .background(ProjectEdgePop(isSelecting: batchSelection != nil, exitSelection: cancelSelection))
         .toolbar(.visible, for: .navigationBar)
-        .toolbarBackground(Cosmos.canvas, for: .navigationBar)
+        .toolbarBackground(appearance.background, for: .navigationBar)
         .toolbar {
             if #available(iOS 26.0, *) {
                 ToolbarItem(placement: .topBarLeading) { backButton }
@@ -167,10 +177,10 @@ struct ProjectDetail: View {
     }
 
     private var secondary: Color { contrast == .increased ? Cosmos.accessibleInk : Cosmos.secondary }
-    private var deletedNumber: Color { contrast == .increased ? Cosmos.accessibleInk : Cosmos.deletedNumber }
+    private var deletedNumber: Color { contrast == .increased ? Cosmos.accessibleInk : Cosmos.secondary }
 
     private var backButton: some View {
-        RoundControl(icon: "chevron.left", label: "返回") {
+        RoundControl(icon: "chevron.left", label: "返回", size: 44) {
             if batchSelection != nil { cancelSelection() }
             else { dismiss() }
         }
@@ -199,25 +209,25 @@ struct ProjectDetail: View {
             if selected { batchSelection.remove(idea.id) } else { batchSelection.insert(idea.id) }
             self.batchSelection = batchSelection
         } label: {
-            HStack(alignment: .top, spacing: 0) {
+            HStack(spacing: 0) {
+                ideaPreview(idea, number: number, numberColumn: numberColumn)
+                    .frame(minHeight: 44)
                 Circle()
-                    .fill(selected ? Cosmos.accent : .clear)
+                    .fill(selected ? Cosmos.ink : .clear)
                     .overlay {
                         if selected {
                             Image(systemName: "checkmark")
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(.white)
                         } else {
-                            Circle().strokeBorder(Cosmos.secondary, lineWidth: 1)
+                            Circle().strokeBorder(Cosmos.ink, lineWidth: 2)
                         }
                     }
-                    .frame(width: 22, height: 22)
-                    .frame(width: 44, height: 44, alignment: .topLeading)
+                    .frame(width: 24, height: 24)
+                    .frame(width: 44, height: 44)
                     .accessibilityHidden(true)
-                ideaPreview(idea, number: number, numberColumn: numberColumn)
-                    .frame(minHeight: 44)
             }
-            .modifier(ActiveCardSurface(fill: selected ? Cosmos.color(0xF4EBE4) : Cosmos.surface))
+            .modifier(ActiveCardSurface(fill: selected ? Cosmos.color(ThemeTokens.Color.selectedCard) : Cosmos.surface))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("第\(number)条，\(idea.text)")
@@ -250,7 +260,7 @@ struct ProjectDetail: View {
                 Text("删除").font(CosmosType.font(15)).foregroundStyle(Cosmos.surface)
                     .padding(.horizontal, 26)
                     .frame(minWidth: 44, minHeight: 44)
-                    .background(selected.isEmpty ? Cosmos.deletedNumber : Cosmos.accessibleAccent, in: Capsule())
+                    .background(selected.isEmpty ? Cosmos.secondary : Cosmos.accessibleAccent, in: Capsule())
             }
             .disabled(selected.isEmpty)
             .accessibilityIdentifier("project-batch-delete")
@@ -264,8 +274,10 @@ struct ProjectDetail: View {
 
     /// 工具栏入口保留 44pt 命中区域。
     private var projectActions: some View {
-        ProjectActionButton(ink: secondary) { showsProjectActions.toggle() }
+        ProjectActionButton(ink: Cosmos.ink) { showsProjectActions.toggle() }
             .frame(width: 44, height: 44)
+            .background(.white, in: Circle())
+            .shadow(color: .black.opacity(0.05), radius: 3, y: 1)
     }
 
     /// 按最长标签排布，点菜单外区域可关闭。
@@ -317,31 +329,35 @@ struct ProjectDetail: View {
 
     /// 色点和标题共享点击范围，计数仍可单独被读到。
     private func header(activeCount: Int, deletedCount: Int) -> some View {
-        VStack(alignment: .leading, spacing: 24) {
-            HStack(spacing: 17) {
-                Circle().fill(Cosmos.planet(project.colorToken, increased: contrast == .increased))
-                    .frame(width: 48, height: 48).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(project.name).font(CosmosType.font(27, medium: true)).tracking(1)
-                        .foregroundStyle(Cosmos.ink)
+        VStack(alignment: .leading, spacing: 10) {
+            Button { if batchSelection == nil { onEditProject() } } label: {
+                HStack(spacing: 10) {
+                    Circle().fill(Cosmos.planet(project.colorToken, increased: contrast == .increased))
+                        .frame(width: 16, height: 16).accessibilityHidden(true)
+                    Text(project.name).font(.system(size: titleSize, weight: .bold))
+                        .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityAddTraits([.isHeader, .isButton])
-                        .accessibilityAction(.default) { if batchSelection == nil { onEditProject() } }
-                        .accessibilityHint("编辑项目")
-                        .accessibilityIdentifier("project-header")
-                    Text("\(activeCount) 个念头 · 已删除 \(deletedCount)").font(CosmosType.font(12)).tracking(0.3)
-                        .monospacedDigit().foregroundStyle(secondary)
-                        .accessibilityIdentifier("project-count")
                 }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
-            .contentShape(Rectangle())
-            .onTapGesture { if batchSelection == nil { onEditProject() } }
-            Text("把关于\(project.name)的念头，都放在这里。")
-                .font(CosmosType.font(13)).foregroundStyle(secondary)
+            .buttonStyle(.plain)
+            .foregroundStyle(Cosmos.ink)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityHint("编辑项目")
+            .accessibilityIdentifier("project-header")
+            .disabled(batchSelection != nil)
+            Text(appearance.playful ? "\(project.name)的事，一件一件来。" : "这个项目里的念头")
+                .font(.subheadline).foregroundStyle(Cosmos.color(ThemeTokens.Color.secondaryText))
+                .lineLimit(2)
+            Text("念头 · \(activeCount)")
+                .font(.footnote).foregroundStyle(Cosmos.ink)
+                .padding(.horizontal, 12).frame(minHeight: 30)
+                .background(Cosmos.color(ThemeTokens.Color.anytime), in: Capsule())
+                .accessibilityLabel("\(activeCount) 个念头 · 已删除 \(deletedCount)")
+                .accessibilityIdentifier("project-count")
         }
-        .padding(.horizontal, 4)
-        .padding(.top, 28)
-        .padding(.bottom, 10)
+        .padding(.top, 14)
     }
 
     /// 正文长按进入多选。右侧独立把手交给系统拖放，正文点按仍打开编辑。
@@ -446,12 +462,19 @@ struct ProjectDetail: View {
 
     /// 有效卡片在普通与批量模式下共用正文和时间。
     private func ideaPreview(_ idea: IdeaRecord, number: String, numberColumn: CGFloat) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            rowNumber(number, width: numberColumn, color: secondary)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(idea.text).font(CosmosType.font(15)).lineSpacing(4).lineLimit(4)
+        let tints = appearance.palette.colors.tints
+        let tint = tints[max(0, (Int(number) ?? 1) - 1) % tints.count]
+        return HStack(spacing: 12) {
+            Text(number).font(.caption.monospacedDigit())
+                .foregroundStyle(Cosmos.ink)
+                .frame(minWidth: max(32, numberColumn), minHeight: 32)
+                .background(Cosmos.color(tint), in: Capsule())
+            VStack(alignment: .leading, spacing: 3) {
+                Text(idea.text).font(.system(size: ideaSize, weight: .medium))
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
                     .foregroundStyle(Cosmos.ink)
-                Text(ideaTimeLabel(idea.createdAt)).font(CosmosType.font(11)).foregroundStyle(secondary)
+                Text(idea.createdAt.formatted(date: .abbreviated, time: .shortened))
+                    .font(.caption).foregroundStyle(secondary)
             }
             .multilineTextAlignment(.leading)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -502,7 +525,7 @@ struct ProjectDetail: View {
             }
             .padding(.horizontal, 17)
             .frame(minHeight: 44)
-            .background(Cosmos.canvas)
+            .background(appearance.background)
         }
     }
 
@@ -556,7 +579,7 @@ struct ProjectDetail: View {
 
     private func copyOption(_ title: String, id: String, scope: ProjectCopyScope) -> some View {
         Button { copyProject(scope) } label: {
-            Text(title).font(CosmosType.font(13)).foregroundStyle(secondary)
+            Text(title).font(.footnote).foregroundStyle(Cosmos.color(ThemeTokens.Color.secondaryText))
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, minHeight: 44)
@@ -627,14 +650,13 @@ private struct ActiveCardSurface: ViewModifier {
     let fill: Color
 
     func body(content: Content) -> some View {
-        let card = RoundedRectangle(cornerRadius: 20)
+        let card = RoundedRectangle(cornerRadius: 16)
         content
-            .padding(.horizontal, 17)
-            .padding(.top, 14)
-            .padding(.bottom, 12)
-            .frame(minHeight: 44)
+            .padding(.leading, 14).padding(.trailing, 6)
+            .padding(.vertical, 4)
+            .frame(minHeight: 52)
             .background(fill, in: card)
-            .overlay { card.strokeBorder(Cosmos.ink.opacity(0.06)).allowsHitTesting(false) }
+            .shadow(color: .black.opacity(0.05), radius: 3, y: 1)
             .contentShape(Rectangle())
     }
 }
@@ -707,7 +729,7 @@ struct ProjectSwipeRow<Content: View>: View {
                     }
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: animatesReveal ? 20 : 0))
+            .clipShape(RoundedRectangle(cornerRadius: animatesReveal ? 16 : 0))
             .contentShape(Rectangle())
     }
 

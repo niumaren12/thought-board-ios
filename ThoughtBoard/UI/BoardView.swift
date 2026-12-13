@@ -15,6 +15,7 @@ struct BoardView: View {
     @State private var route: BoardRoute?
     @State private var editingIdea: IdeaRecord?
     @State private var showsMenu = false
+    @State private var managesProjects = false
     @State private var menuDeletionError: String?
     @State private var pendingDeletion: ProjectDeletion?
     @State private var homeReveal: ProjectSwipeReveal?
@@ -46,6 +47,8 @@ struct BoardView: View {
             home
                 .navigationDestination(for: BoardDestination.self) { destination in
                     switch destination {
+                    case .settings:
+                        BoardSettings(pauseAutoStop: $pauseAutoStop, sync: sync, action: handleMenu)
                     case .trash:
                         ProjectTrash(repository: repository)
                     case .search:
@@ -201,7 +204,16 @@ struct BoardView: View {
         }
         .allowsHitTesting(!showsMenu && homeCapture?.isQuickCapture != true)
         .accessibilityHidden(showsMenu || homeCapture?.isQuickCapture == true)
-        .overlay { if showsMenu { menuDrawer } }
+        .overlay {
+            if showsMenu {
+                if managesProjects {
+                    menuDrawer
+                } else {
+                    BoardMenu(projectTrashCount: repository.deletedProjects.count, sync: sync,
+                              manage: { managesProjects = true }, action: handleMenu)
+                }
+            }
+        }
         .overlay {
             if let homeCapture, homeCapture.isQuickCapture {
                 ListeningPage(capture: homeCapture)
@@ -477,8 +489,7 @@ struct BoardView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("关闭项目菜单")
                 .frame(maxWidth: .infinity, alignment: .trailing)
-                LocalMenuDrawer(repository: repository, deletionError: menuDeletionError, sync: sync,
-                                pauseAutoStop: $pauseAutoStop, action: handleMenu)
+                LocalMenuDrawer(repository: repository, deletionError: menuDeletionError, action: handleMenu)
                     .frame(width: drawerWidth)
                     .background {
                         Cosmos.surface.ignoresSafeArea(.container, edges: [.top, .bottom, .leading])
@@ -512,6 +523,7 @@ struct BoardView: View {
         menuDeletionError = nil
         homeCapture?.interrupted()
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        managesProjects = false
         showsMenu = true
     }
 
@@ -601,14 +613,18 @@ struct BoardView: View {
         switch action {
         case .close, .deleteProject: break
         case .openProject(let id): path.append(.project(id))
+        case .settings: path.append(.settings)
         case .trash: path.append(.trash)
         case .newProject: route = .project(nil)
         case .about: route = .about
         case .sync: route = .sync
         case .authorizeVoice:
+            path.removeAll()
             restoreVoice(in: nil)
             Task { await homeCapture?.authorizeQuickCapture() }
-        case .export: export()
+        case .export:
+            path.removeAll()
+            export()
         }
     }
 
@@ -741,7 +757,7 @@ struct Notice {
 }
 
 private enum BoardDestination: Hashable {
-    case project(UUID), trash, search
+    case project(UUID), trash, search, settings
 
     var projectID: UUID? {
         if case .project(let id) = self { return id }

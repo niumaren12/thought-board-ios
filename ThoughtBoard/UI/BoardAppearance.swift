@@ -88,7 +88,7 @@ struct IdeaSummary: View {
     private var metadata: String {
         let time = idea.createdAt.formatted(date: .omitted, time: .shortened)
         let day = Calendar.current.isDate(idea.createdAt, inSameDayAs: appearance.date)
-            ? "" : ideaTimeLabel(idea.createdAt) + " "
+            ? (project == nil ? "" : "今天 ") : ideaTimeLabel(idea.createdAt) + " "
         return [day + time, idea.source == .speech ? "语音" : nil, project].compactMap { $0 }.joined(separator: " · ")
     }
 }

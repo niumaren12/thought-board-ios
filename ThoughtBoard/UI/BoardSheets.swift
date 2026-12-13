@@ -513,14 +513,12 @@ struct ProjectEditSheet: View {
 }
 
 enum LocalMenuAction {
-    case close, openProject(UUID), deleteProject(UUID), newProject, trash, export, about, sync, authorizeVoice
+    case close, openProject(UUID), deleteProject(UUID), newProject, trash, settings, export, about, sync, authorizeVoice
 }
 
 struct LocalMenuDrawer: View {
     let repository: BoardRepository
     let deletionError: String?
-    var sync: BoardSyncSession? = nil
-    @Binding var pauseAutoStop: Bool
     let action: (LocalMenuAction) -> Void
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var reveal: ProjectSwipeReveal?
@@ -530,13 +528,13 @@ struct LocalMenuDrawer: View {
         VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("我的小宇宙").font(CosmosType.font(22, medium: true))
+                    Text("项目管理").font(.title2.bold())
                         .accessibilityAddTraits(.isHeader)
                     Spacer()
                     RoundControl(icon: "xmark", label: "关闭") { action(.close) }
                         .accessibilityIdentifier("menu-close")
                 }
-                Text(sync?.paired == true ? "在这台 iPhone 和 Mac 上接着写。" : "只在这台 iPhone，慢慢收集。")
+                Text("左滑项目可移入回收站")
                     .font(CosmosType.font(13)).foregroundStyle(secondary)
             }
             .contentShape(Rectangle())
@@ -549,7 +547,7 @@ struct LocalMenuDrawer: View {
                             projectRow(project, count: counts[project.id]?.count ?? 0)
                         }
                         Button { action(.newProject) } label: {
-                            Label("新建项目", systemImage: "plus").foregroundStyle(Cosmos.accent).frame(minHeight: 44)
+                            Label("新建项目", systemImage: "plus").foregroundStyle(Cosmos.ink).frame(minHeight: 44)
                         }
                         .accessibilityIdentifier("new-project")
                     }
@@ -568,23 +566,6 @@ struct LocalMenuDrawer: View {
                 if let deletionError {
                     Text(deletionError).font(CosmosType.font(13)).foregroundStyle(Cosmos.danger)
                 }
-                Divider().overlay(Cosmos.line)
-                Text("本机设置").font(CosmosType.font(12)).foregroundStyle(secondary)
-                    .padding(.top, 8)
-                if let sync {
-                    menuRow(sync.hasPendingChanges ? "局域网同步 · 待同步" : "局域网同步",
-                            count: !sync.conflicts.isEmpty || sync.remoteConflictCount > 0
-                                ? sync.conflicts.count + sync.remoteConflictCount : nil) { action(.sync) }
-                }
-                menuRow("启用语音快记") { action(.authorizeVoice) }
-                    .accessibilityHint("提前授权麦克风和语音识别，方便直接录音")
-                    .accessibilityIdentifier("menu-authorize-voice")
-                Toggle("停顿自动结束", isOn: $pauseAutoStop)
-                    .frame(minHeight: 44)
-                    .accessibilityLabel("停顿自动结束")
-                    .accessibilityIdentifier("menu-voice-pause-auto-stop")
-                menuRow("本机数据导出") { action(.export) }
-                menuRow("关于") { action(.about) }
             }
         }
         .buttonStyle(.plain)
@@ -653,7 +634,9 @@ struct LocalMenuDrawer: View {
 struct ProjectTrash: View {
     let repository: BoardRepository
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.displayScale) private var displayScale
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(BoardAppearance.self) private var appearance
+    @State private var hint = ""
     @State private var reveal: ProjectSwipeReveal?
     @State private var confirmation: Removal?
     @State private var feedback: String?
@@ -688,6 +671,10 @@ struct ProjectTrash: View {
         let counts = Dictionary(grouping: repository.ideas, by: \.projectID)
         VStack(spacing: 0) {
             header(hasProjects: !projects.isEmpty)
+            Text(hint).font(.subheadline).foregroundStyle(Cosmos.color(ThemeTokens.Color.secondaryText))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 22).padding(.bottom, 14)
+                .task { hint = appearance.phrase(.trash) }
             if projects.isEmpty {
                 Text("回收站是空的")
                     .font(CosmosType.font(15))
@@ -696,18 +683,19 @@ struct ProjectTrash: View {
                     .accessibilityIdentifier("trash-empty")
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 0) {
+                    LazyVStack(spacing: 10) {
                         ForEach(projects) { project in
                             projectRow(project, count: counts[project.id]?.count ?? 0)
                         }
                     }
                 }
                 .scrollBounceBehavior(.basedOnSize)
+                .contentMargins(.horizontal, 22, for: .scrollContent)
                 .accessibilityIdentifier("trash-project-list")
             }
             if let feedback { QuietNotice(text: feedback) }
         }
-        .background(Cosmos.canvas.ignoresSafeArea())
+        .background(appearance.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .alert(confirmation?.title ?? "", isPresented: Binding(
             get: { confirmation != nil },
@@ -727,14 +715,9 @@ struct ProjectTrash: View {
         }
     }
 
-    /// 标题居中，有内容时才显示清空入口。
+    /// 保留原有的逐项恢复和清空确认，只处理已删除的项目。
     private func header(hasProjects: Bool) -> some View {
-        ZStack {
-            Text("项目回收站")
-                .font(CosmosType.font(22, medium: true))
-                .foregroundStyle(Cosmos.ink)
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("trash-title")
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
                 RoundControl(icon: "chevron.left", label: "返回") { dismiss() }
                     .accessibilityIdentifier("trash-back")
@@ -752,12 +735,18 @@ struct ProjectTrash: View {
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel("回收站操作")
+                    .background(.white, in: Circle())
                     .accessibilityIdentifier("trash-actions")
                 }
             }
+            Text("回收站")
+                .font(.largeTitle.bold()).foregroundStyle(Cosmos.ink)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityLabel("项目回收站")
+                .accessibilityIdentifier("trash-title")
         }
-        .frame(minHeight: 56)
-        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.horizontal, 22)
         .padding(.bottom, 8)
     }
 
@@ -776,28 +765,42 @@ struct ProjectTrash: View {
             animatesReveal: false
         ) {
             HStack(spacing: 12) {
-                Circle().fill(Cosmos.planet(project.colorToken)).frame(width: 12, height: 12)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(project.name).font(CosmosType.font(17)).foregroundStyle(Cosmos.ink)
-                    Text(detail).font(CosmosType.font(12)).foregroundStyle(Cosmos.secondary)
+                HStack(spacing: 12) {
+                    Image(systemName: "folder")
+                        .frame(width: 32, height: 32)
+                        .background(Cosmos.color(appearance.palette.colors.tints[0]), in: Circle())
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(project.name).font(.subheadline.weight(.medium))
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                        Text(detail).font(.caption).foregroundStyle(Cosmos.secondary)
+                    }
                 }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture { reveal = nil }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(project.name)
+                .accessibilityValue(detail)
+                .accessibilityIdentifier("trash-project-row")
+                .accessibilityAction(named: "显示恢复") { reveal = .init(rowID: project.id, direction: .right) }
+                .accessibilityAction(named: "显示彻底删除") { reveal = .init(rowID: project.id, direction: .left) }
+                Button {
+                    reveal = nil
+                    apply { try repository.restoreProject(project.id) }
+                } label: {
+                    Text("恢复").font(.footnote)
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .background(Cosmos.color(ThemeTokens.Color.selectedCard), in: Capsule())
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("恢复项目\(project.name)")
+                .accessibilityIdentifier("trash-restore-direct")
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-            .background(Cosmos.surface)
-            .overlay(alignment: .bottom) {
-                Rectangle().fill(Cosmos.line).frame(height: 1 / displayScale).allowsHitTesting(false)
-            }
-            .contentShape(Rectangle())
-            .onTapGesture { reveal = nil }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(project.name)
-            .accessibilityValue(detail)
-            .accessibilityIdentifier("trash-project-row")
-            .accessibilityAction(named: "显示恢复") { reveal = .init(rowID: project.id, direction: .right) }
-            .accessibilityAction(named: "显示彻底删除") { reveal = .init(rowID: project.id, direction: .left) }
+            .foregroundStyle(Cosmos.ink)
+            .padding(.horizontal, 14).padding(.vertical, 4)
+            .background(.white, in: RoundedRectangle(cornerRadius: 16))
+            .shadow(color: .black.opacity(0.05), radius: 3, y: 1)
         }
     }
 

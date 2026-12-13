@@ -6,36 +6,32 @@ struct IdeaSearchView: View {
     let onOpenIdea: (UUID) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(BoardAppearance.self) private var appearance
+    @State private var noMatchHint = ""
     @State private var query = ""
     @FocusState private var queryFocused: Bool
 
     var body: some View {
         VStack(spacing: 12) {
-            header
-            searchField
-            results
-        }
-        .padding(.horizontal, 20)
-        .padding(.top, 6)
-        .background(Cosmos.canvas.ignoresSafeArea())
-        .toolbar(.hidden, for: .navigationBar)
-        .task { queryFocused = true }
-    }
-
-    private var header: some View {
-        Text("搜索念头")
-            .font(CosmosType.font(16, medium: true))
-            .foregroundStyle(Cosmos.ink)
-            .accessibilityAddTraits(.isHeader)
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .padding(.horizontal, 44)
-            .overlay(alignment: .leading) {
-                RoundControl(icon: "chevron.left", label: "返回首页") {
+            HStack(spacing: 12) {
+                searchField
+                Button {
                     queryFocused = false
                     dismiss()
+                } label: {
+                    Text("取消").foregroundStyle(Cosmos.ink)
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                 }
+                .accessibilityLabel("返回首页")
                 .accessibilityIdentifier("search-back")
             }
+            results
+        }
+        .padding(.horizontal, 22)
+        .padding(.top, 6)
+        .background(appearance.background.ignoresSafeArea())
+        .toolbar(.hidden, for: .navigationBar)
+        .task { queryFocused = true }
     }
 
     private var searchField: some View {
@@ -44,7 +40,7 @@ struct IdeaSearchView: View {
                 .foregroundStyle(Cosmos.accessibleInk)
                 .accessibilityHidden(true)
             TextField("搜索念头", text: $query)
-                .font(CosmosType.font(15))
+                .font(.body)
                 .foregroundStyle(Cosmos.ink)
                 .textInputAutocapitalization(.never)
                 .submitLabel(.search)
@@ -55,9 +51,9 @@ struct IdeaSearchView: View {
         }
         .padding(.horizontal, 13)
         .frame(minHeight: 46)
-        .background(Cosmos.surface, in: RoundedRectangle(cornerRadius: 15))
+        .background(Cosmos.surface, in: Capsule())
         .overlay {
-            RoundedRectangle(cornerRadius: 15).strokeBorder(queryFocused ? Cosmos.accent : Cosmos.line)
+            Capsule().strokeBorder(Cosmos.line)
         }
     }
 
@@ -67,15 +63,25 @@ struct IdeaSearchView: View {
         if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             emptyState("输入关键词搜索念头")
         } else if matches.isEmpty {
-            emptyState("没找到相关念头")
+            VStack(spacing: 8) {
+                Text("没找到相关念头").font(.headline)
+                if appearance.playful { Text(noMatchHint).font(.subheadline).foregroundStyle(Cosmos.secondary) }
+                Spacer()
+            }
+            .padding(.top, 20)
+            .task { noMatchHint = appearance.phrase(.searchEmpty) }
         } else {
             let projectNames = Dictionary(repository.projects.lazy.map { ($0.id, $0.name) },
                                           uniquingKeysWith: { first, _ in first })
             ScrollView {
-                LazyVStack(spacing: 8) {
-                    ForEach(matches) { idea in
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    Text("念头 · \(matches.count)").font(.footnote.bold()).foregroundStyle(Cosmos.ink)
+                        .padding(.horizontal, 12).frame(minHeight: 30)
+                        .background(Cosmos.color(appearance.palette.colors.tints[0]), in: Capsule())
+                        .accessibilityIdentifier("search-count")
+                    ForEach(Array(matches.enumerated()), id: \.element.id) { index, idea in
                         let project = idea.projectID.flatMap { projectNames[$0] } ?? "未归类"
-                        result(idea, project: project)
+                        result(idea, index: index, project: project)
                     }
                 }
                 .padding(.bottom, 12)
@@ -86,14 +92,14 @@ struct IdeaSearchView: View {
 
     private func emptyState(_ text: String) -> some View {
         Text(text)
-            .font(CosmosType.font(13))
+            .font(.subheadline)
             .foregroundStyle(Cosmos.accessibleInk)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .padding(.top, 20)
     }
 
     /// 使用正文开头作为摘要，辅助功能朗读项目和日期。
-    private func result(_ idea: IdeaRecord, project: String) -> some View {
+    private func result(_ idea: IdeaRecord, index: Int, project: String) -> some View {
         let excerpt = String(idea.text.prefix(140))
         let summary = excerpt == idea.text ? excerpt : excerpt + "…"
         let date = idea.createdAt.formatted(date: .abbreviated, time: .omitted)
@@ -101,25 +107,7 @@ struct IdeaSearchView: View {
             queryFocused = false
             onOpenIdea(idea.id)
         } label: {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(summary)
-                        .font(CosmosType.font(15))
-                        .foregroundStyle(Cosmos.ink)
-                        .lineLimit(2)
-                    Text("\(project) · \(date)")
-                        .font(CosmosType.font(12))
-                        .foregroundStyle(Cosmos.accessibleInk)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Cosmos.accessibleInk)
-                    .accessibilityHidden(true)
-            }
-            .padding(12)
-            .background(Cosmos.surface, in: RoundedRectangle(cornerRadius: 14))
-            .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Cosmos.line) }
+            IdeaSummary(idea: idea, index: index, project: project)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(summary)，\(project)，\(date)")
