@@ -1,6 +1,44 @@
 import XCTest
 
 final class ThoughtBoardUITests: XCTestCase {
+    /// 卡片短滑显示操作，长滑才切换页面，不能碰到已经露出的按钮。
+    private func shortSwipe(_ card: XCUIElement, right: Bool) {
+        let point = card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        point.press(forDuration: 0.08, thenDragTo: point.withOffset(CGVector(dx: right ? 80 : -80, dy: 0)))
+    }
+
+    func testHomeSwipeScopesRestoreDraftAndOpenMenuOnlyAtAll() {
+        continueAfterFailure = false
+        let app = launchList(sample: "home-notes")
+        let all = app.buttons["home-all"]
+        let inbox = app.buttons["home-unassigned-heading"]
+        XCTAssertTrue(all.waitForExistence(timeout: 8))
+        let input = app.textViews["idea-input"]
+        input.tap()
+        input.typeText("held draft")
+        let header = app.descendants(matching: .any)["home-greeting"].firstMatch
+        func slide(right: Bool) {
+            let start = header.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.12 : 0.88, dy: 0.5))
+            start.press(forDuration: 0.08, thenDragTo: start.withOffset(CGVector(dx: right ? 204 : -204, dy: 0)))
+        }
+        slide(right: false)
+        XCTAssertTrue(inbox.wait(for: \.isSelected, toEqual: true, timeout: 6))
+        XCTAssertFalse(app.buttons["menu-close"].exists)
+        slide(right: false)
+        let first = homeProjects(app).firstMatch
+        XCTAssertTrue(first.wait(for: \.isSelected, toEqual: true, timeout: 6))
+        XCTAssertNotEqual(input.value as? String, "held draft")
+        capture("B-滑动浏览项目", in: app)
+        slide(right: true)
+        XCTAssertTrue(inbox.wait(for: \.isSelected, toEqual: true, timeout: 6))
+        XCTAssertEqual(input.value as? String, "held draft")
+        slide(right: true)
+        XCTAssertTrue(all.wait(for: \.isSelected, toEqual: true, timeout: 6))
+        XCTAssertFalse(app.buttons["menu-close"].exists)
+        slide(right: true)
+        XCTAssertTrue(app.buttons["menu-manage-projects"].waitForExistence(timeout: 6))
+    }
+
     /// 两种新增批量操作都要对当前筛选生效，取消不清空原选择。
     func testOrganizeBatchScheduleAndUndo() {
         continueAfterFailure = false
@@ -672,14 +710,14 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertEqual(homeIdeas(app).count, 4)
         let second = homeIdeas(app).element(boundBy: 1)
         let secondLabel = second.label
-        first.swipeLeft()
+        shortSwipe(first, right: false)
         let delete = app.buttons["home-swipe-delete"]
         XCTAssertTrue(delete.waitForExistence(timeout: 4))
         XCTAssertEqual(delete.frame.width, 54, accuracy: 1)
         XCTAssertFalse(app.textViews["idea-editor"].exists)
         XCTAssertEqual(homeIdeas(app).count, 4)
         capture("03-首页左滑轻字", in: app)
-        second.swipeLeft()
+        shortSwipe(second, right: false)
         XCTAssertEqual(app.buttons.matching(identifier: "home-swipe-delete").count, 1)
         XCTAssertEqual(delete.frame.midY, second.frame.midY, accuracy: 1)
         delete.tap()
@@ -688,7 +726,7 @@ final class ThoughtBoardUITests: XCTestCase {
         app.buttons["撤销"].tap()
         XCTAssertTrue(app.buttons[secondLabel].waitForExistence(timeout: 4))
 
-        first.swipeRight()
+        shortSwipe(first, right: true)
         XCTAssertFalse(app.buttons["menu-close"].exists)
         let classify = app.buttons["home-swipe-classify"]
         XCTAssertTrue(classify.waitForExistence(timeout: 4))
@@ -842,7 +880,7 @@ final class ThoughtBoardUITests: XCTestCase {
         capture("拖放02-书房计数增加并排第一", in: app)
 
         XCTAssertTrue(named(projects, "周末").exists)
-        homeIdeas(app).firstMatch.swipeRight()
+        shortSwipe(homeIdeas(app).firstMatch, right: true)
         let classify = app.buttons["home-swipe-classify"]
         XCTAssertTrue(classify.waitForExistence(timeout: 4))
         classify.tap()
@@ -1245,7 +1283,7 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertFalse(named(app.buttons.matching(identifier: "idea-project-option"), "书房").exists)
         capture("04-编辑念头过滤回收站项目", in: app)
         app.buttons["完成"].tap()
-        note.swipeRight()
+        shortSwipe(note, right: true)
         app.buttons["home-swipe-classify"].tap()
         XCTAssertTrue(app.staticTexts["归类到项目"].waitForExistence(timeout: 4))
         XCTAssertFalse(named(app.buttons.matching(identifier: "classify-project"), "书房").exists)

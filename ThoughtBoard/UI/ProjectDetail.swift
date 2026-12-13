@@ -717,6 +717,7 @@ struct ProjectSwipeRow<Content: View>: View {
     let rightSwipe: Action?
     let leftSwipe: Action
     var animatesReveal = true
+    var pageSwipe: ((CGFloat) -> Void)? = nil
     @ViewBuilder var content: () -> Content
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -806,6 +807,11 @@ struct ProjectSwipeRow<Content: View>: View {
     /// 只在水平行程达到阈值时改变展开方向，提交数据由独立按钮负责。
     private func finishDrag(_ translation: CGFloat) {
         guard dragOffset != nil else { return }
+        if let pageSwipe, dragStart == nil, abs(translation) >= 135 {
+            cancelDrag()
+            pageSwipe(translation)
+            return
+        }
         var destination = dragStart
         if translation >= 26 {
             destination = dragStart == .left || rightSwipe == nil ? nil : .right
@@ -849,10 +855,9 @@ struct ProjectRowPan: UIGestureRecognizerRepresentable {
     let onUpdate: (CGFloat) -> Void
     let onEnd: (CGFloat) -> Void
     let onCancel: () -> Void
-    var rightwardOnly = false
 
     /// 由 SwiftUI 保留代理，UIKit 自身只弱引用它。
-    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator(rightwardOnly: rightwardOnly) }
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
 
     /// 用单指平移识别，水平滑动时取消下层按钮的点击。
     func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
@@ -874,15 +879,11 @@ struct ProjectRowPan: UIGestureRecognizerRepresentable {
     }
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        let rightwardOnly: Bool
-
-        init(rightwardOnly: Bool) { self.rightwardOnly = rightwardOnly }
-
         /// 开始时以速度区分横滑与列表竖滑。
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
             let velocity = pan.velocity(in: pan.view)
-            return abs(velocity.x) > abs(velocity.y) && (!rightwardOnly || velocity.x > 0)
+            return abs(velocity.x) > abs(velocity.y) * 1.15
         }
 
         /// 系统左缘先判定返回，其他水平起手仍由卡片操作接管。

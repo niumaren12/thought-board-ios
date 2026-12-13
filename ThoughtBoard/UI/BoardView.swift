@@ -24,7 +24,11 @@ struct BoardView: View {
     @State private var keyboardVisible = false
     @State private var restoreHomeKeyboardAfterSearch = false
     @State private var greetingHeight: CGFloat = 0
-    @State private var unassignedOnly = false
+    @State private var scope = IdeaScope.all
+    @State private var anchors: [IdeaScope: UUID] = [:]
+    @State private var swipingForward = true
+    @State private var endOffset: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var page: BoardPage = .ideas
     @State private var appearance = BoardAppearance()
     @ScaledMetric(relativeTo: .title) private var tabSize: CGFloat = 28
@@ -73,7 +77,7 @@ struct BoardView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             keyboardVisible = false
         }
-        .task { restoreVoice(in: path.last?.projectID) }
+        .task { restoreVoice(in: path.last?.projectID ?? scope.projectID) }
         .onChange(of: quickCapture.pending?.id, initial: true) { _, _ in openQuickCaptureIfReady() }
         .onChange(of: scenePhase) { _, _ in openQuickCaptureIfReady() }
         .task(id: scenePhase) {
@@ -82,7 +86,7 @@ struct BoardView: View {
                 let knownIDs = Set(repository.ideas.map(\.id))
                 try repository.reload()
                 // 文字快捷指令写入同一份库，回前台时露出新出现的首页首条。
-                if let newest = repository.activeIdeas(in: nil).first(where: { $0.entryKind == .idea }), !knownIDs.contains(newest.id) {
+                if scope.projectID == nil, let newest = repository.activeIdeas(in: nil).first(where: { $0.entryKind == .idea }), !knownIDs.contains(newest.id) {
                     revealHomeSave(newest.id)
                 }
             } catch {
@@ -99,7 +103,10 @@ struct BoardView: View {
         .onChange(of: repository.contentRevision) { _, _ in
             if scenePhase == .active && sync?.hasPendingChanges == true { sync?.synchronize() }
         }
-        .onChange(of: path) { _, _ in restoreVoice(in: path.last?.projectID) }
+        .onChange(of: path) { _, _ in restoreVoice(in: path.last?.projectID ?? scope.projectID) }
+        .onChange(of: repository.projects.map(\.id)) { _, ids in
+            if let id = scope.projectID, !ids.contains(id) { selectScope(.all) }
+        }
         .onChange(of: route?.id) { _, value in
             if value != nil {
                 homeReveal = nil
@@ -183,7 +190,7 @@ struct BoardView: View {
         .onAppear {
             guard path.isEmpty, restoreHomeKeyboardAfterSearch else { return }
             restoreHomeKeyboardAfterSearch = false
-            homeCapture?.requestKeyboard()
+            writingCapture?.requestKeyboard()
         }
     }
 
@@ -196,7 +203,7 @@ struct BoardView: View {
                 Spacer(minLength: 0)
                 RoundControl(icon: "magnifyingglass", label: "搜索念头", size: 44, action: openSearch)
                     .accessibilityIdentifier("home-search")
-                    .disabled(homeCapture?.isCapturing == true)
+                    .disabled(writingCapture?.isCapturing == true)
                 RoundControl(icon: "ellipsis", label: "打开菜单", size: 44, action: openMenu)
                     .accessibilityIdentifier("home-menu")
             }
@@ -208,7 +215,7 @@ struct BoardView: View {
                 VStack(spacing: 0) {
                     if !homeDockExpanded {
                         projectTabs
-                        Text(appearance.greeting)
+                        Text(scope.projectID == nil ? appearance.greeting : "轻点上方项目名，进入项目详情。")
                             .font(.system(size: hintSize))
                             .foregroundStyle(Cosmos.color(ThemeTokens.Color.secondaryText))
                             .lineLimit(2)
@@ -219,7 +226,11 @@ struct BoardView: View {
                             .accessibilityIdentifier("home-greeting")
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { greetingHeight = $0 }
                     }
-                    homeList
+                    homeList(scope)
+                        .id(scope)
+                        .transition(reduceMotion ? .identity : .push(from: swipingForward ? .trailing : .leading))
+                        .offset(x: endOffset)
+                        .clipped()
                         .opacity(homeDockExpanded ? 0 : 1)
                         .allowsHitTesting(!homeDockExpanded)
                         .accessibilityHidden(homeDockExpanded)
@@ -234,15 +245,16 @@ struct BoardView: View {
                             page = target
                         }
                         .padding(.bottom, 8)
-                        .disabled(homeCapture?.isCapturing == true)
+                        .disabled(writingCapture?.isCapturing == true)
                     }
-                    if let homeCapture {
-                        InputDock(placeholder: appearance.placeholder, capture: homeCapture, onFocus: { focused in
+                    if let capture = writingCapture {
+                        InputDock(placeholder: writingPlaceholder, capture: capture, onFocus: { focused in
                             homeInputFocused = focused
                             if focused { homeReveal = nil }
                         }, maximumHeight: writingArea.size.height - 8,
                         upperContentHeight: greetingHeight + homeIdeasHeaderHeight + (notice == nil ? 0 : 52),
                         onExpanded: { homeDockExpanded = $0 }, alwaysShowsSend: false)
+                        .id(scope.projectID)
                     }
                 }
             }
@@ -260,8 +272,9 @@ struct BoardView: View {
     }
 
     /// 「全部」复用快照的创建时间顺序，排除已移入回收站的项目。
-    private var homeList: some View {
-        let ideas = (unassignedOnly ? repository.activeIdeas(in: nil) : repository.allActiveIdeas).filter { $0.entryKind == .idea }
+    private func homeList(_ selected: IdeaScope) -> some View {
+        let ideas = (selected == .all ? repository.allActiveIdeas : repository.activeIdeas(in: selected.projectID))
+            .filter { $0.entryKind == .idea }
         // 按连续日期区段展示，保留未归类的历史手动顺序。
         let today = Calendar.current.dateInterval(of: .day, for: appearance.date)
         let groups = HomeIdeaSection.group(ideas, today: today)
@@ -269,10 +282,15 @@ struct BoardView: View {
             ScrollViewReader { scroll in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
+                        if selected.projectID != nil && ideas.isEmpty {
+                            Text("项目里还没有念头").font(.subheadline)
+                                .foregroundStyle(Cosmos.secondary).padding(.vertical, 18)
+                        }
                         ForEach(groups, id: \.offset) { section in
                             ideaSection(section.title, ideas: section.ideas, offset: section.offset)
                         }
                     }
+                    .scrollTargetLayout()
                     .padding(.horizontal, 22)
                     .padding(.bottom, 12)
                     .frame(maxWidth: .infinity, minHeight: viewport.size.height, alignment: .topLeading)
@@ -281,7 +299,10 @@ struct BoardView: View {
                 .scrollDismissesKeyboard(.interactively)
                 .scrollBounceBehavior(.basedOnSize)
                 .accessibilityIdentifier("home-ideas")
-                .id(unassignedOnly)
+                .scrollPosition(id: Binding<UUID?>(
+                    get: { anchors[selected] },
+                    set: { if let id = $0, scope == selected { anchors[selected] = id } }
+                ), anchor: .top)
                 .onChange(of: homeDockExpanded ? nil : lastHomeSave, initial: true) { _, id in
                     guard let id else { return }
                     scroll.scrollTo(id, anchor: .top)
@@ -322,25 +343,30 @@ struct BoardView: View {
             }
             .scrollIndicators(.hidden)
             .accessibilityIdentifier("home-all-projects")
+            .onChange(of: scope) { _, value in
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                    proxy.scrollTo(value, anchor: value == .all ? .leading : .center)
+                }
+            }
             .onChange(of: repository.projects.first?.id) { _, _ in
-                proxy.scrollTo(false, anchor: .leading)
+                proxy.scrollTo(scope, anchor: scope == .all ? .leading : .center)
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { homeIdeasHeaderHeight = $0 }
     }
 
     private func scopeTab(_ label: String, unassigned: Bool) -> some View {
-        let selected = unassignedOnly == unassigned
+        let value = unassigned ? IdeaScope.unassigned : .all
+        let selected = scope == value
         return Button {
-            homeReveal = nil
-            unassignedOnly = unassigned
+            selectScope(value)
         } label: {
             tabTitle(label, selected: selected)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(unassigned ? "home-unassigned-heading" : "home-all")
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .id(unassigned)
+        .id(value)
     }
 
     private func tabTitle(_ title: String, selected: Bool) -> some View {
@@ -360,7 +386,7 @@ struct BoardView: View {
             path.append(.project(project.id))
         }
         return HStack(spacing: 4) {
-            tabTitle(project.name, selected: targeted)
+            tabTitle(project.name, selected: targeted || scope.projectID == project.id)
             if project.pinnedAt != nil {
                 Image(systemName: "pin.fill").font(.caption).foregroundStyle(Cosmos.secondary)
             }
@@ -377,6 +403,8 @@ struct BoardView: View {
         })
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isButton)
+        .id(IdeaScope.project(project.id))
+        .accessibilityAddTraits(scope.projectID == project.id ? .isSelected : [])
         .accessibilityIdentifier("home-project-card")
         .accessibilityLabel(project.name)
         .accessibilityValue("\(count) 个念头")
@@ -473,7 +501,7 @@ struct BoardView: View {
                               }),
             leftSwipe: .init(title: "删除", identifier: "home-swipe-delete", width: 54,
                              ink: Cosmos.danger, tracking: 0, action: { softDelete(idea) }),
-            animatesReveal: false
+            animatesReveal: false, pageSwipe: pageSwipe
         ) {
             let card = Button {
                 if homeReveal != nil { homeReveal = nil }
@@ -498,19 +526,56 @@ struct BoardView: View {
         }
     }
 
-    /// 在卡片以外的区域沿用右滑开菜单，纵向拖动留给列表。
+    private var writingCapture: VoiceCaptureState? {
+        if let id = scope.projectID { return drafts[id] }
+        return homeCapture
+    }
+
+    private var writingPlaceholder: String {
+        if let id = scope.projectID, let project = repository.projects.first(where: { $0.id == id }) {
+            return "在「\(project.name)」里记一个念头…"
+        }
+        return appearance.placeholder
+    }
+
+    private func selectScope(_ target: IdeaScope) {
+        guard writingCapture?.isCapturing != true else { return }
+        homeReveal = nil
+        homeCardMenu = nil
+        if target.projectID != scope.projectID {
+            restoreVoice(in: target.projectID)
+        }
+        scope = target
+    }
+
+    /// 不在拖动过程中重算列表。松手才提交一次翻页，顶栏和输入区保持原位。
+    private func pageSwipe(_ distance: CGFloat) {
+        guard abs(distance) >= 52, path.isEmpty, route == nil, !showsMenu, homeCardMenu == nil,
+              writingCapture?.isCapturing != true, !homeDockExpanded else { return }
+        homeReveal = nil
+        let order: [IdeaScope] = [.all, .unassigned] + repository.projects.map { .project($0.id) }
+        guard let index = order.firstIndex(of: scope) else { return }
+        swipingForward = distance < 0
+        let next = index + (swipingForward ? 1 : -1)
+        if next < 0 { openMenu(); return }
+        guard next < order.count else {
+            if !reduceMotion {
+                endOffset = -12
+                withAnimation(.easeOut(duration: 0.18)) { endOffset = 0 }
+            }
+            return
+        }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.19)) { selectScope(order[next]) }
+    }
+
     @ViewBuilder
     private var menuSwipeSurface: some View {
         let surface = Color.clear.contentShape(Rectangle()).onTapGesture { homeReveal = nil }
         if #available(iOS 18.0, *) {
-            surface.gesture(ProjectRowPan(onUpdate: { _ in }, onEnd: { distance in
-                if distance > 52 { openMenu() }
-            }, onCancel: {}, rightwardOnly: true))
+            surface.gesture(ProjectRowPan(onUpdate: { _ in }, onEnd: pageSwipe, onCancel: {}))
         } else {
             surface.simultaneousGesture(DragGesture().onEnded { value in
-                if value.translation.width > 52 && abs(value.translation.height) < value.translation.width {
-                    openMenu()
-                }
+                if abs(value.translation.height) < abs(value.translation.width) { pageSwipe(value.translation.width) }
             })
         }
     }
@@ -519,7 +584,7 @@ struct BoardView: View {
     private func openMenu() {
         homeCardMenu = nil
         homeReveal = nil
-        homeCapture?.interrupted()
+        writingCapture?.interrupted()
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         showsMenu = true
     }
@@ -544,6 +609,7 @@ struct BoardView: View {
         homeReveal = nil
         restoreHomeKeyboardAfterSearch = false
         page = .ideas
+        if scope.projectID != nil { selectScope(.all) }
         path.removeAll()
         restoreVoice(in: nil)
         guard let homeCapture else { return }
@@ -586,6 +652,7 @@ struct BoardView: View {
                 let count = repository.allActiveIdeas.prefix { Calendar.current.isDateInToday($0.createdAt) }.filter { $0.entryKind == .idea }.count
                 show(appearance.phrase(.savedIdea, savedCount: count, changed: true))
             }
+            else if path.isEmpty && scope.projectID == projectID { revealHomeSave(idea.id) }
             else { lastProjectSave = idea.id }
         }
         if scenePhase != .active { capture.sceneInactive(background: scenePhase == .background) }
@@ -788,5 +855,15 @@ private enum BoardRoute: Identifiable {
         case .about: "about"
         case .sync: "sync"
         }
+    }
+}
+
+/// 首屏横向浏览顺序复用顶部项目标签，项目 ID 不随置顶或重命名改变。
+private enum IdeaScope: Hashable {
+    case all, unassigned, project(UUID)
+
+    var projectID: UUID? {
+        if case .project(let id) = self { return id }
+        return nil
     }
 }
