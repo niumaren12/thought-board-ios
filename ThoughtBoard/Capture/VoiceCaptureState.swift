@@ -18,7 +18,8 @@ enum SpeechCaptureEvent: Sendable {
     case failure
 }
 
-enum VoicePressEvent {
+enum VoicePressEvent: Equatable {
+    case drag(upward: CGFloat)
     case began, ended, cancelled, accessibilityActivate
 }
 
@@ -154,6 +155,8 @@ final class VoiceCaptureState {
     @ObservationIgnored private var reachedHardLimit = false
     @ObservationIgnored private var authorizingQuickCapture = false
     private var quickBaseline: VoiceCaptureDraft?
+    @ObservationIgnored private var holdBaseline: VoiceCaptureDraft?
+    private(set) var cancelArmed = false
     @ObservationIgnored private var pauseAutoStop = false
     @ObservationIgnored private var recognitionID = UUID()
     @ObservationIgnored private var permissionTask: Task<Void, Never>?
@@ -257,6 +260,7 @@ final class VoiceCaptureState {
             case .began: queued = PendingPress(accessible: false, selection: selection)
             case .accessibilityActivate:
                 queued = queued == nil ? PendingPress(accessible: true, selection: selection) : nil
+            case .drag: break
             case .ended, .cancelled: queued = nil
             }
             return
@@ -267,8 +271,17 @@ final class VoiceCaptureState {
         case .accessibilityActivate:
             if accessibilityRecording { release() }
             else { beginPress(PendingPress(accessible: true, selection: selection)) }
+        case .drag(let upward):
+            guard pressActive, holdBaseline != nil else { return }
+            // 手指明显上滑才准备取消，回落后解除，避免在临界位置来回跳动。
+            cancelArmed = upward > (cancelArmed ? 46 : 76)
         case .ended:
-            if !accessibilityRecording { release() }
+            guard !accessibilityRecording else { return }
+            if cancelArmed, let original = holdBaseline {
+                restoreBeforeRecording(original)
+            } else {
+                release()
+            }
         case .cancelled:
             if !accessibilityRecording { interrupted() }
         }
@@ -326,6 +339,11 @@ final class VoiceCaptureState {
     /// 只撤销本次转写，恢复开麦前的草稿及其来源。
     func cancelQuickCapture() {
         guard let original = quickBaseline else { return }
+        restoreBeforeRecording(original)
+    }
+
+    /// 仅用户主动取消才回退，系统中断或丢失触点仍保留已经转写的文字。
+    private func restoreBeforeRecording(_ original: VoiceCaptureDraft) {
         let hadSpeech = original.source == .speech
             && !original.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         do {
@@ -353,6 +371,7 @@ final class VoiceCaptureState {
             insertion = Insertion(prefix: text, suffix: "")
         }
         dictatedCaret = nil
+        holdBaseline = isQuickCapture || press.accessible ? nil : draft
         pressActive = true
         accessibilityRecording = press.accessible
         let requestID = UUID()
@@ -557,6 +576,8 @@ final class VoiceCaptureState {
             stop(phase: hasText ? .editing : .idle)
         } else if phase == .requestingPermission {
             pressActive = false
+            holdBaseline = nil
+            cancelArmed = false
             accessibilityRecording = false
         } else if [.preparing, .recording, .finalizing].contains(phase) {
             stop(phase: .editing, notice: "转写暂停了，刚才的文字还在。")
@@ -649,6 +670,8 @@ final class VoiceCaptureState {
         pressActive = false
         accessibilityRecording = false
         quickBaseline = nil
+        holdBaseline = nil
+        cancelArmed = false
         pauseAutoStop = false
         reachedHardLimit = false
         if automaticStop { service.finishInput(automaticStop: true) }

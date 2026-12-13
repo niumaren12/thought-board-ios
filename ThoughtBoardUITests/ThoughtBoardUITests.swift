@@ -1643,6 +1643,9 @@ final class ThoughtBoardUITests: XCTestCase {
         capture("增量06和08创建顺序与双计数", in: app)
         openProjectCopy(in: app)
         capture("增量05复制选项内容适配", in: app)
+        // 先点击浮层外收起菜单，再操作下方的念头行。
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.6)).tap()
+        XCTAssertTrue(app.buttons["copy-project-all"].wait(for: \.exists, toEqual: false, timeout: 4))
         let active = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "比较几家装修报价。")).firstMatch
         active.swipeLeft()
         XCTAssertTrue(app.buttons["project-swipe-delete"].waitForExistence(timeout: 4))
@@ -2062,6 +2065,27 @@ final class ThoughtBoardUITests: XCTestCase {
         app.buttons["project-actions"].tap()
         XCTAssertTrue(app.buttons["copy-project-all"].waitForExistence(timeout: 4))
         XCTAssertTrue(app.buttons["copy-project-ideas"].isHittable)
+    }
+
+    func testHoldVoiceSwipeUpCancelsOnlyCurrentPress() {
+        continueAfterFailure = false
+        let app = launchList(voice: true)
+        let mic = app.buttons["capture-voice"]
+        let input = app.textViews["idea-input"]
+        XCTAssertTrue(mic.waitForExistence(timeout: 6))
+        XCTAssertFalse(app.staticTexts["voice-status"].exists)
+        mic.press(forDuration: 0.8)
+        let saved = "今天去超市回来买杯咖啡"
+        XCTAssertTrue(waitForQuickText(saved, in: input))
+        XCTAssertTrue(app.buttons["save-text"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+        let start = mic.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.8, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -135)),
+                    withVelocity: .slow, thenHoldForDuration: 0.3)
+        XCTAssertEqual(input.value as? String, saved)
+        XCTAssertFalse(app.staticTexts["voice-status"].exists)
+        XCTAssertTrue(app.buttons["save-text"].isEnabled)
+        mic.press(forDuration: 0.8)
+        XCTAssertTrue(waitForQuickText(saved + saved, in: input))
     }
 
     /// 入口只打开页面，三次松手仍是草稿，勾选后仅保存一次。

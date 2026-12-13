@@ -78,6 +78,94 @@ final class VoiceCaptureTests: XCTestCase {
         XCTAssertEqual(speech.starts, 1)
     }
 
+    func testWholeTranscriptionWithLastSentenceMetadataDoesNotRepeatText() {
+        var transcript = SpeechTranscript()
+        transcript.update(.init(text: "今天去超市", utteranceStart: 0, utteranceDuration: 1))
+        transcript.notePause()
+        var whole = SpeechTranscriptUpdate(text: "今天去超市回来买杯咖啡", utteranceStart: 2, utteranceDuration: 1)
+        whole.useSegmentRange(start: 0, lastStart: 2, lastDuration: 1)
+        transcript.update(whole)
+        transcript.update(whole)
+        XCTAssertEqual(transcript.text, "今天去超市回来买杯咖啡")
+        var next = SpeechTranscriptUpdate(text: "带上伞", utteranceStart: 4, utteranceDuration: 1)
+        next.useSegmentRange(start: 0, lastStart: 0, lastDuration: 0)
+        transcript.update(next)
+        XCTAssertEqual(transcript.text, "今天去超市回来买杯咖啡带上伞")
+    }
+
+    func testOverlappingTimestampCorrectionDoesNotDoubleShortSpeech() {
+        var transcript = SpeechTranscript()
+        transcript.update(.init(text: "好的", utteranceStart: 0, utteranceDuration: 0.4))
+        transcript.update(.init(text: "好的。", utteranceStart: 0.31, utteranceDuration: 0.4))
+        XCTAssertEqual(transcript.text, "好的。")
+    }
+
+    func testSwipeCancelRestoresSpeechDraftAndRejectsLateResult() async throws {
+        let (capture, speech, file) = try fixture()
+        capture.open()
+        capture.press(.began)
+        await waitUntil { capture.phase == .recording }
+        speech.emit(.transcript(.init(text: "保留原话")))
+        capture.press(.ended)
+        speech.emit(.finished)
+        let original = capture.draft
+        capture.press(.began, selection: NSRange(location: 2, length: 2))
+        await waitUntil { capture.phase == .recording }
+        let late = speech.sink
+        speech.emit(.transcript(.init(text: "替换文字")))
+        XCTAssertEqual(capture.draft.text, "保留替换文字")
+        capture.press(.drag(upward: 80))
+        capture.press(.drag(upward: 60))
+        XCTAssertTrue(capture.cancelArmed)
+        capture.press(.ended)
+        late?(.transcript(.init(text: "迟到结果")))
+        XCTAssertFalse(capture.cancelArmed)
+        XCTAssertEqual(capture.draft.id, original.id)
+        XCTAssertEqual(capture.draft.text, original.text)
+        XCTAssertEqual(try file.load()?.text, original.text)
+        XCTAssertEqual(speech.finishes, 1)
+    }
+
+    func testSwipeCancelRestoresTypedTextAndRemovesTransientSpeech() async throws {
+        let (capture, speech, file) = try fixture()
+        capture.open()
+        capture.updateText("打字")
+        capture.press(.began)
+        await waitUntil { capture.phase == .recording }
+        speech.emit(.transcript(.init(text: "口述")))
+        XCTAssertEqual(try file.load()?.text, "打字口述")
+        capture.press(.drag(upward: 90))
+        capture.press(.ended)
+        XCTAssertEqual(capture.draft.source, .typed)
+        XCTAssertEqual(capture.draft.text, "打字")
+        XCTAssertNil(try file.load())
+    }
+
+    func testMinorMotionSlideBackOrSystemInterruptionKeepsSpeech() async throws {
+        for interrupted in [false, true] {
+            let (capture, speech, file) = try fixture()
+            capture.open()
+            capture.press(.began)
+            await waitUntil { capture.phase == .recording }
+            capture.press(.drag(upward: 65))
+            XCTAssertFalse(capture.cancelArmed)
+            speech.emit(.transcript(.init(text: "不要丢掉")))
+            capture.press(.drag(upward: 110))
+            XCTAssertTrue(capture.cancelArmed)
+            if interrupted {
+                capture.press(.cancelled)
+            } else {
+                capture.press(.drag(upward: 40))
+                XCTAssertFalse(capture.cancelArmed)
+                capture.press(.ended)
+                speech.emit(.finished)
+            }
+            XCTAssertFalse(capture.cancelArmed)
+            XCTAssertEqual(capture.draft.text, "不要丢掉")
+            XCTAssertEqual(try file.load()?.text, "不要丢掉")
+        }
+    }
+
     func testTimingsPreserveNewUtteranceAndRepeatedCallbacks() async throws {
         let (capture, speech, _) = try fixture()
         capture.press(.began)

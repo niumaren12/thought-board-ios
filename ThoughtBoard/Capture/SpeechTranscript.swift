@@ -4,6 +4,13 @@ struct SpeechTranscriptUpdate: Sendable {
     let text: String
     var utteranceStart: TimeInterval? = nil
     var utteranceDuration: TimeInterval? = nil
+
+    /// 整段转写可能带着最后一句的元数据。能定位首尾词时，以文字实际覆盖的录音范围为准。
+    mutating func useSegmentRange(start: TimeInterval, lastStart: TimeInterval, lastDuration: TimeInterval) {
+        guard start >= 0, lastStart >= start, lastDuration > 0, (lastStart + lastDuration).isFinite else { return }
+        utteranceStart = start
+        utteranceDuration = lastStart + lastDuration - start
+    }
 }
 
 /// 识别器可能在同一任务内更正整句、补发完整文本，或在停顿后仅返回下一句。
@@ -50,8 +57,9 @@ struct SpeechTranscript {
                 return
             }
         }
-        let advances = if let start, let lastStart, let lastDuration {
-            start > lastStart + 0.15 && start >= lastStart + lastDuration - 0.12
+        let advances = if let start, let lastStart, let lastDuration, lastDuration > 0 {
+            // 重叠的短句可能只是时间戳修正，不能当成新说了一次。
+            start > lastStart + 0.15 && start >= lastStart + lastDuration - 0.001
         } else {
             false
         }

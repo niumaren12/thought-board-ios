@@ -89,11 +89,16 @@ final class OnDeviceSpeechCapture: SpeechCaptureService {
             }
             task = recognizer.recognitionTask(with: request) { [weak self] result, error in
                 let update = result.map {
-                    SpeechTranscriptUpdate(
-                        text: $0.bestTranscription.formattedString,
+                    let transcription = $0.bestTranscription
+                    var update = SpeechTranscriptUpdate(
+                        text: transcription.formattedString,
                         utteranceStart: $0.speechRecognitionMetadata?.speechStartTimestamp,
                         utteranceDuration: $0.speechRecognitionMetadata?.speechDuration
                     )
+                    if let first = transcription.segments.first, let last = transcription.segments.last {
+                        update.useSegmentRange(start: first.timestamp, lastStart: last.timestamp, lastDuration: last.duration)
+                    }
+                    return update
                 }
                 let final = result?.isFinal ?? false
                 let failed = error != nil

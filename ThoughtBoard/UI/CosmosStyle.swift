@@ -536,17 +536,28 @@ struct VoicePressControl: UIViewRepresentable {
     final class PressButton: UIButton {
         var onPress: ((VoicePressEvent) -> Void)?
         private var isHoldingVoiceTouch = false
+        private var initialY: CGFloat = 0
 
         /// 按下时立即开始；直到系统交付结束或取消，持续跟踪原始触点。
         override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
             guard !isHoldingVoiceTouch else { return false }
+            initialY = touch.location(in: window).y
             isHoldingVoiceTouch = true
             onPress?(.began)
             return true
         }
 
+        /// 用窗口坐标跟踪同一根手指，避免文字换行、麦克风移位导致误取消。
+        override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+            guard isHoldingVoiceTouch else { return false }
+            onPress?(.drag(upward: initialY - touch.location(in: window).y))
+            return true
+        }
+
         override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
             super.endTracking(touch, with: event)
+            guard let touch, let window else { endPress(.cancelled); return }
+            onPress?(.drag(upward: initialY - touch.location(in: window).y))
             endPress(.ended)
         }
 

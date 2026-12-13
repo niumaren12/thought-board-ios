@@ -21,7 +21,10 @@ extension VoiceCaptureState {
     var inlineStatus: String? {
         switch phase {
         case .requestingPermission, .preparing: "准备收音…"
-        case .recording: notice ?? "正在录音 · 松手停止"
+        case .recording:
+            if cancelArmed { "松开取消 · 滑回来继续说" }
+            else if accessibilityRecording || isQuickCapture { notice ?? "正在听" }
+            else { notice ?? "正在听 · 上滑取消" }
         case .finalizing: "正在整理转写…"
         default: notice ?? (draftWriteFailed ? "文字暂时保留在本页。" : nil)
         }
@@ -39,7 +42,7 @@ struct InlineVoiceButton: View {
     var body: some View {
         let recording = capture.phase == .recording
         ZStack {
-            Circle().fill(Cosmos.ink)
+            Circle().fill(capture.cancelArmed ? Color.red : Cosmos.ink)
                 .opacity(capture.phase == .finalizing ? 0.68 : 1)
             Image(systemName: recording ? "waveform" : "mic")
                 .font(.system(size: size * 0.35, weight: .medium))
