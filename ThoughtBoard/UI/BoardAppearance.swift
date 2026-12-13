@@ -5,6 +5,7 @@ import SwiftUI
 final class BoardAppearance {
     private let preferences: AppearancePreferences
     private var presentation = PhrasePresentation()
+    @ObservationIgnored var projectPalette = ProjectPalette()
     private(set) var palette = ThemePalette.lavender
     private(set) var greeting = ""
     private(set) var placeholder = ""

@@ -24,13 +24,13 @@ final class BoardRepositoryTests: XCTestCase {
 
     /// 批量移动保留屏幕顺序，越过删除槽位。重开后撤销还原原来的空序号、语音和项目时间。
     @MainActor
-    func testOrganizationMoveAppendsInDisplayOrderAndUndoesAsOneSave() throws {
+    func testOrganizationMovePrependsInDisplayOrderAndUndoesAsOneSave() throws {
         let container = try BoardRepository.makeContainer(inMemory: true)
         let context = ModelContext(container)
         let project = StoredProject(name: "读书", colorToken: "sage", now: .distantPast)
         let legacy = fixtureIdea(1, created: 1)
         let existing = fixtureIdea(2, created: 2, rank: 2, project: project.id)
-        let deleted = fixtureIdea(3, created: 3, rank: 7, deleted: 4, project: project.id)
+        let deleted = fixtureIdea(3, created: 3, rank: -7, deleted: 4, project: project.id)
         context.insert(project)
         for record in [legacy, existing, deleted] { context.insert(StoredIdea(record)) }
         try context.save()
@@ -43,9 +43,9 @@ final class BoardRepositoryTests: XCTestCase {
         XCTAssertEqual(saves, 1)
         let reopened = try BoardRepository(container: container)
         let moved = reopened.activeIdeas(in: project.id)
-        XCTAssertEqual(moved.map(\.id), [existing.id, voice.id, legacy.id])
-        XCTAssertEqual(moved.map(\.sortIndex), [2, 8, 9])
-        XCTAssertEqual(moved[1].originalText, voice.originalText)
+        XCTAssertEqual(moved.map(\.id), [voice.id, legacy.id, existing.id])
+        XCTAssertEqual(moved.map(\.sortIndex), [-9, -8, 2])
+        XCTAssertEqual(moved[0].originalText, voice.originalText)
         XCTAssertEqual(reopened.deletedIdeas(in: project.id), [deleted])
         try store.reload()
         try store.undoOrganization(undo)
@@ -361,9 +361,23 @@ final class BoardRepositoryTests: XCTestCase {
         }
     }
 
-    /// 移入的念头仍追加到项目尾端，项目中负序号和旧 nil 槽位都保留。
+    /// 编辑时变更归属置顶，后续仅改正文不改变位置。
     @MainActor
-    func testMoveStillAppendsAfterLegacyAndNewProjectIdeas() throws {
+    func testEditedClassificationKeepsExistingSlotsAndSubsequentEditsStayPut() throws {
+        let store = try memoryStore()
+        let project = try store.createProject(name: "读书", colorToken: "mint")
+        let existing = try store.createIdea(text: "原文", source: .typed, projectID: project.id)
+        let moved = try store.createIdea(text: "归类", source: .typed, projectID: nil)
+        try store.saveEditedIdea(moved, text: "改写", projectID: project.id, host: false)
+        XCTAssertEqual(store.activeIdeas(in: project.id).first?.id, moved.id)
+        XCTAssertEqual(store.activeIdeas(in: project.id).last, existing)
+        try store.updateIdea(existing.id, text: "续写", projectID: project.id)
+        XCTAssertEqual(store.activeIdeas(in: project.id).last?.sortIndex, existing.sortIndex)
+    }
+
+    /// 移入的念头排到项目最前面，项目中负序号和旧 nil 槽位都保留。
+    @MainActor
+    func testMovePrecedesLegacyAndNewProjectIdeas() throws {
         let container = try BoardRepository.makeContainer(inMemory: true)
         let context = ModelContext(container)
         let project = StoredProject(name: "旧项目", colorToken: "sand", now: .distantPast)
@@ -376,9 +390,9 @@ final class BoardRepositoryTests: XCTestCase {
         let incoming = try store.createIdea(text: "移动旧念头", source: .typed, projectID: nil)
         let first = try store.createIdea(text: "新建在前", source: .typed, projectID: project.id)
         try store.classifyUnassignedIdea(incoming.id, into: project.id)
-        XCTAssertEqual(store.activeIdeas(in: project.id).map(\.id), [first.id, legacy.id, incoming.id])
-        XCTAssertEqual(Array(store.activeIdeas(in: project.id).prefix(2)), [first, legacy])
-        XCTAssertEqual(store.activeIdeas(in: project.id).last?.sortIndex, 0)
+        XCTAssertEqual(store.activeIdeas(in: project.id).map(\.id), [incoming.id, first.id, legacy.id])
+        XCTAssertEqual(Array(store.activeIdeas(in: project.id).suffix(2)), [first, legacy])
+        XCTAssertEqual(store.activeIdeas(in: project.id).first?.sortIndex, -3)
     }
 
     /// 新增在顶部，编辑、恢复和重开保留槽位。旧记录时间并列时用标识稳定排序。
@@ -441,7 +455,7 @@ final class BoardRepositoryTests: XCTestCase {
         try reopened.restoreIdea(b.id)
         XCTAssertEqual(reopened.activeIdeas(in: project.id).map(\.id), [d.id, a.id, b.id, c.id])
         try reopened.updateIdea(x.id, text: x.text, projectID: project.id)
-        XCTAssertEqual(reopened.activeIdeas(in: project.id).last?.id, x.id)
+        XCTAssertEqual(reopened.activeIdeas(in: project.id).first?.id, x.id)
         let legacy = IdeaRecord(id: UUID(), text: "旧版已删除", originalText: nil, source: .typed,
                                 projectID: project.id, deletedAt: Date(), createdAt: .distantPast, updatedAt: Date())
         let context = ModelContext(container)
@@ -727,7 +741,7 @@ final class BoardRepositoryTests: XCTestCase {
         try store.updateIdea(second.id, text: "语音校对", projectID: customized)
         let reopened = try BoardRepository(container: container)
         XCTAssertEqual(reopened.activeIdeas(in: nil), store.activeIdeas(in: nil))
-        XCTAssertEqual(reopened.activeIdeas(in: customized).last?.originalText, second.text)
+        XCTAssertEqual(reopened.activeIdeas(in: customized).first?.originalText, second.text)
     }
 
     /// 新增、正文编辑、恢复和重开均按最近活动排序，时间并列使用稳定标识。

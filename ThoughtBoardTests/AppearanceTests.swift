@@ -3,6 +3,26 @@ import XCTest
 @testable import ThoughtBoard
 
 final class AppearanceTests: XCTestCase {
+    func testProjectPaletteChangesVisibleChoicesWithoutRecoloringExistingProjects() {
+        var palette = ProjectPalette()
+        let all = Set(ProjectPalette.swatches.map { $0.token })
+        XCTAssertEqual(all.count, 18)
+        var last = Set<String>()
+        for _ in 0..<12 {
+            let row = palette.next(current: nil)
+            XCTAssertEqual(Set(row), all)
+            XCTAssertEqual(row.count, 18)
+            XCTAssertNotEqual(Set(row.prefix(6)), last)
+            last = Set(row.prefix(6))
+        }
+        for token in ["sand", "sage", "lilac", "legacy"] {
+            let row = palette.next(current: token)
+            XCTAssertEqual(row.first, token)
+            XCTAssertEqual(row.count, Set(row).count)
+            XCTAssertTrue(all.isSubset(of: row))
+        }
+    }
+
     /// 使用明确的本地时区，避免受测试机设置变化影响。
     private func calendar(in identifier: String = "Asia/Shanghai") throws -> Calendar {
         var calendar = Calendar(identifier: .gregorian)

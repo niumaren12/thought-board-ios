@@ -2175,10 +2175,16 @@ final class ThoughtBoardUITests: XCTestCase {
         name.typeText("\n")
         let node = named(drawerProjects(app), "Palette")
         let heading = app.descendants(matching: .any)["project-header"].firstMatch
-        let sequence = ["石板蓝", "陶土", "浅陶土", "黏土", "灰褐", "鼠尾草", "石板蓝"]
+        let sequence = ["石板蓝", "陶土", "浅陶土", "黏土", "灰褐", "鼠尾草", "丁香", "石板蓝"]
         for (index, color) in sequence.enumerated() {
             let swatch = app.buttons[color]
             XCTAssertTrue(swatch.waitForExistence(timeout: 5))
+            let strip = app.scrollViews["project-colors"]
+            for _ in 0..<5 {
+                if swatch.isHittable && strip.frame.contains(CGPoint(x: swatch.frame.midX, y: swatch.frame.midY)) { break }
+                strip.swipeLeft()
+            }
+            XCTAssertTrue(swatch.isHittable)
             swatch.tap()
             capture("04-预览-" + color, in: app)
             app.buttons["save-project"].tap()

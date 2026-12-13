@@ -26,7 +26,6 @@ enum Cosmos {
     static let deletedNumber = color(0xA69B91)
     static let accessibleInk = color(0x746A61)
     static let accessibleAccent = color(0x9F6247)
-    static let palette = ["terracotta", "softTerracotta", "clay", "taupe", "sage", "slate"]
 
     /// 将设计规范色值统一映射到标准 sRGB。
     static func color(_ hex: UInt32) -> Color {
@@ -36,15 +35,9 @@ enum Cosmos {
 
     /// 恢复未知色时沿用黏土色。
     static func planet(_ token: String, increased: Bool = false) -> Color {
-        switch token {
-        case "terracotta": increased ? accessibleAccent : accent
-        case "softTerracotta": color(0xC48A6E)
-        case "taupe": color(0xB8A898)
-        case "sage": color(0x8E9B90)
-        case "slate": color(0x7A8B99)
-        case "sand": color(0xD9D8E0)
-        default: color(0xD3BDAA)
-        }
+        if token == "terracotta" && increased { return accessibleAccent }
+        if token == "sand" { return thoughtStroke }
+        return color(ProjectPalette.swatches.first { $0.token == token }?.rgb ?? 0xD3BDAA)
     }
 
     static func planetInk(_ token: String) -> Color {
@@ -330,7 +323,7 @@ private struct DockTextEditor: UIViewRepresentable {
         view.textContainer.heightTracksTextView = false
         view.textContainer.lineFragmentPadding = 0
         view.textContainer.lineBreakMode = .byWordWrapping
-        view.tintColor = UIColor(Cosmos.accent)
+        view.tintColor = UIColor(Cosmos.ink)
         view.keyboardDismissMode = .none
         let coordinator = context.coordinator
         view.didLayout = { [weak view, weak coordinator] in

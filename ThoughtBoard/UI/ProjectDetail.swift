@@ -251,7 +251,7 @@ struct ProjectDetail: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button { batchSelection = allSelected ? [] : available } label: {
                 Text(allSelected ? "取消全选" : "全选")
-                    .font(CosmosType.font(15)).foregroundStyle(Cosmos.accessibleAccent)
+                    .font(CosmosType.font(15)).foregroundStyle(Cosmos.ink)
                     .frame(minWidth: 44, minHeight: 44)
             }
             .disabled(available.isEmpty)
@@ -260,7 +260,7 @@ struct ProjectDetail: View {
                 Text("删除").font(CosmosType.font(15)).foregroundStyle(Cosmos.surface)
                     .padding(.horizontal, 26)
                     .frame(minWidth: 44, minHeight: 44)
-                    .background(selected.isEmpty ? Cosmos.secondary : Cosmos.accessibleAccent, in: Capsule())
+                    .background(selected.isEmpty ? Cosmos.secondary : Cosmos.ink, in: Capsule())
             }
             .disabled(selected.isEmpty)
             .accessibilityIdentifier("project-batch-delete")

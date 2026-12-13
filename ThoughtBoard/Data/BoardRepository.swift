@@ -248,19 +248,15 @@ final class BoardRepository {
             .sorted(by: Self.ideaOrder)
     }
 
-    /// 移入与旧版恢复仍追加，尾部编号也要越过未编号的旧槽位。
+    /// 无原始序号的旧版删除记录恢复时仍追加。
     private func nextSortIndex(in projectID: UUID) -> Int {
-        lastSortIndex(in: projectID) + 1
+        max(-1, ideas.lazy.filter { $0.projectID == projectID }.compactMap(\.sortIndex).max() ?? -1) + 1
     }
 
-    private func lastSortIndex(in projectID: UUID) -> Int {
-        max(-1, ideas.lazy.filter { $0.projectID == projectID }.compactMap(\.sortIndex).max() ?? -1)
-    }
-
-    /// 只为新记录分配槽位，包含已删除的槽位，避免重排旧记录或占用其恢复位置。
-    private func firstSortIndex(in projectID: UUID?) throws -> Int {
+    /// 在最前方预留连续槽位，跳过已删除记录，绝不重编号。整批放不下时拒绝写入。
+    private func firstSortIndex(in projectID: UUID?, count: Int = 1) throws -> Int {
         let existing = ideas.lazy.filter { $0.projectID == projectID }.compactMap(\.sortIndex).min()
-        let (index, overflow) = min(-1, existing ?? -1).subtractingReportingOverflow(1)
+        let (index, overflow) = min(-1, existing ?? -1).subtractingReportingOverflow(count)
         guard !overflow else { throw BoardRepositoryError.saveFailed }
         return index
     }
@@ -360,7 +356,7 @@ final class BoardRepository {
         let project = try projectID.map(requireProject)
         let previous = try idea.projectID.flatMap { try findProject($0) }
         guard previous?.deletedAt == nil else { throw BoardRepositoryError.projectInTrash }
-        let sortIndex = idea.projectID == projectID ? idea.sortIndex : projectID.map(nextSortIndex)
+        let sortIndex = try idea.projectID == projectID ? idea.sortIndex : projectID.map { try firstSortIndex(in: $0) }
         try commit {
             let now = Date()
             idea.text = text
@@ -416,7 +412,7 @@ final class BoardRepository {
         fileprivate let project: ProjectRecord?
     }
 
-    /// 按未归类列表的显示顺序追加。先验证整批和末尾编号，再在同一次保存中修改。
+    /// 按未归类列表的显示顺序置顶。先验证整批和起始编号，再在同一次保存中修改。
     func organize(_ selection: [IdeaRecord], action: OrganizationAction) throws -> OrganizationUndo {
         guard !selection.isEmpty, selection.allSatisfy({ $0.projectID == nil && $0.deletedAt == nil }) else {
             throw BoardRepositoryError.invalidIdeaState
@@ -424,15 +420,14 @@ final class BoardRepository {
         let before = selection.sorted(by: Self.displayIdeaOrder)
         let items = try matchingIdeas(before)
         let project: StoredProject?
-        let last: Int
+        let first: Int
         switch action {
         case .move(let id):
             project = try requireProject(id)
-            last = lastSortIndex(in: id)
-            guard !last.addingReportingOverflow(items.count).overflow else { throw BoardRepositoryError.saveFailed }
+            first = try firstSortIndex(in: id, count: items.count)
         case .trash:
             project = nil
-            last = -1
+            first = 0
         }
         let previous = project?.record
         let now = Date()
@@ -440,7 +435,7 @@ final class BoardRepository {
             for (offset, item) in items.enumerated() {
                 if let project {
                     item.projectID = project.id
-                    item.sortIndex = last + offset + 1
+                    item.sortIndex = first + offset
                 } else {
                     item.deletedAt = now
                 }

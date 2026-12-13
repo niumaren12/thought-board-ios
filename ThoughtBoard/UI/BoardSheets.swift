@@ -198,7 +198,7 @@ struct IdeaEditSheet: View {
             .padding(.horizontal, 12)
             .frame(minHeight: projectRowHeight)
             .background(Cosmos.surface, in: Capsule())
-            .overlay(Capsule().strokeBorder(chosen ? Cosmos.accent.opacity(0.45) : Cosmos.line))
+            .overlay(Capsule().strokeBorder(chosen ? Cosmos.ink : Cosmos.line))
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(chosen ? .isSelected : [])
@@ -292,7 +292,7 @@ private struct IdeaBodyEditor: UIViewRepresentable {
         view.keyboardDismissMode = .interactive
         view.showsHorizontalScrollIndicator = false
         view.textColor = UIColor(Cosmos.ink)
-        view.tintColor = UIColor(Cosmos.accent)
+        view.tintColor = UIColor(Cosmos.ink)
         view.adjustsFontForContentSizeCategory = true
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.accessibilityLabel = "念头原文"
@@ -385,6 +385,8 @@ struct ProjectEditSheet: View {
     var onClose: () -> Void
     var onDelete: (ProjectDeletion) throws -> Void
     @State private var name: String
+    @Environment(BoardAppearance.self) private var appearance
+    @State private var colors: [String] = []
     @State private var selectedColor: String
     @State private var confirmClosing = false
     @State private var pendingDeletion: ProjectDeletion?
@@ -406,7 +408,7 @@ struct ProjectEditSheet: View {
     }
 
     private var trimmed: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var dirty: Bool { name != (project?.name ?? "") || selectedColor != (project?.colorToken ?? "clay") }
+    private var dirty: Bool { name != (project?.name ?? "") || selectedColor != (colors.first ?? selectedColor) }
 
     var body: some View {
         ScrollView {
@@ -432,9 +434,21 @@ struct ProjectEditSheet: View {
                     }
                 }
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("星体颜色").font(CosmosType.font(13)).foregroundStyle(Cosmos.secondary)
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 44, maximum: 50), spacing: 8)], alignment: .leading) {
-                        ForEach(Cosmos.palette + (selectedColor == "sand" ? ["sand"] : []), id: \.self, content: swatch)
+                    HStack {
+                        Text("项目颜色")
+                        Spacer()
+                        Text(colorName(selectedColor))
+                    }.font(.subheadline).foregroundStyle(Cosmos.secondary)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 7) {
+                            ForEach(colors, id: \.self, content: swatch)
+                        }.padding(.horizontal, 3)
+                    }
+                    .accessibilityIdentifier("project-colors")
+                    .onAppear {
+                        guard colors.isEmpty else { return }
+                        colors = appearance.projectPalette.next(current: project?.colorToken)
+                        selectedColor = colors.first ?? selectedColor
                     }
                 }
                 if let feedback { Text(feedback).font(CosmosType.font(13)).foregroundStyle(Cosmos.danger) }
@@ -483,23 +497,24 @@ struct ProjectEditSheet: View {
         .accessibilityIdentifier("delete-project")
     }
 
+    private func colorName(_ token: String) -> String {
+        if token == "sand" { return "沙色" }
+        return ProjectPalette.swatches.first { $0.token == token }?.label ?? "原色"
+    }
+
     private func swatch(_ token: String) -> some View {
         let chosen = token == selectedColor
-        let label = ["terracotta": "陶土", "softTerracotta": "浅陶土", "clay": "黏土",
-                     "taupe": "灰褐", "sage": "鼠尾草", "slate": "石板蓝", "sand": "沙色"][token] ?? "颜色"
         return Button { selectedColor = token } label: {
             Circle().fill(Cosmos.planet(token, increased: contrast == .increased))
-                .frame(width: 38, height: 38)
+                .frame(width: 30, height: 30)
                 .overlay {
                     if chosen {
-                        Circle().stroke(Cosmos.accent, lineWidth: 1).padding(-4)
-                        Image(systemName: "checkmark").font(.system(size: 12))
-                            .foregroundStyle(Cosmos.planetInk(token))
+                        Circle().stroke(Cosmos.ink, lineWidth: 2).padding(-4)
                     }
                 }
                 .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         }.buttonStyle(.plain)
-            .accessibilityLabel(label).accessibilityAddTraits(chosen ? .isSelected : [])
+            .accessibilityLabel(colorName(token)).accessibilityAddTraits(chosen ? .isSelected : [])
     }
 
     private func save() {
@@ -932,7 +947,6 @@ struct SavePill: View {
     var disabled = false
     var expands = false
     let action: () -> Void
-    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         Button(action: action) {
@@ -941,7 +955,7 @@ struct SavePill: View {
                 .foregroundStyle(Cosmos.surface)
                 .padding(.horizontal, 17)
                 .frame(maxWidth: expands ? .infinity : nil, minHeight: expands ? 54 : 44)
-                .background(contrast == .increased ? Cosmos.accessibleAccent : Cosmos.accent, in: Capsule())
+                .background(Cosmos.ink, in: Capsule())
                 .opacity(disabled ? 0.50 : 1)
         }.buttonStyle(.plain).disabled(disabled)
     }
