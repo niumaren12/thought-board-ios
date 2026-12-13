@@ -40,15 +40,24 @@ struct ProjectDetail: View {
     @State private var swipeReveal: ProjectSwipeReveal?
     @State private var showsProjectActions = false
     @State private var dockHasContent = false
+    @State private var actionsBarHeight: CGFloat = 44
     @State private var copyToast: CopyToast?
     @State private var dockAvailableHeight: CGFloat = 0
     @State private var dockExpanded = false
     @State private var batchSelection: Set<UUID>?
-    @State private var pendingDeletion: Set<UUID>?
+    @State private var pendingDeletion: DeletionRequest?
     @State private var reorderScope = UUID()
     @State private var reorderTarget: UUID?
     @ScaledMetric(relativeTo: .body) private var indexWidth: CGFloat = 24
     @ScaledMetric(relativeTo: .body) private var extraDigitWidth: CGFloat = 8
+
+    /// 只删除弹窗出现时选定的记录，确认期间同步进来的新念头不在其中。
+    private struct DeletionRequest {
+        let ids: Set<UUID>
+        let allIdeas: Bool
+    }
+
+    private static let deletionInk = Cosmos.color(0xBA362D)
 
     private struct CopyToast: Identifiable {
         let id = UUID()
@@ -106,12 +115,13 @@ struct ProjectDetail: View {
             if let notice, !dockExpanded {
                 QuietNotice(text: notice.text, actionLabel: notice.actionLabel, action: notice.action)
             }
-            // 使用复制栏实际高度为多选保留空间，防止列表在底部因可视区域变大而跳行。
+            // 多选时保留操作栏高度，避免列表在切换时跳行。
             if !dockHasContent, capture?.draft.text.isEmpty == true {
                 if batchSelection == nil {
-                    copyButtons
+                    projectActionsBar(active: active)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { actionsBarHeight = $0 }
                 } else {
-                    copyButtons.hidden().allowsHitTesting(false).accessibilityHidden(true)
+                    Color.clear.frame(height: actionsBarHeight).allowsHitTesting(false)
                 }
             }
             if let batchSelection {
@@ -156,17 +166,23 @@ struct ProjectDetail: View {
             guard !Task.isCancelled, copyToast?.id == id else { return }
             copyToast = nil
         }
-        .alert("删除这 \(pendingDeletion?.count ?? 0) 个念头？", isPresented: Binding(
+        .alert(pendingDeletion?.allIdeas == true
+               ? "删除「\(project.name)」的所有念头？"
+               : "删除这 \(pendingDeletion?.ids.count ?? 0) 个念头？", isPresented: Binding(
             get: { pendingDeletion != nil }, set: { if !$0 { pendingDeletion = nil } }
-        ), presenting: pendingDeletion) { selected in
-            Button("删除", role: .destructive) {
+        ), presenting: pendingDeletion) { request in
+            Button(request.allIdeas ? "全部删除" : "删除", role: .destructive) {
                 apply {
-                    try repository.softDeleteIdeas(selected, in: project.id)
+                    try repository.softDeleteIdeas(request.ids, in: project.id)
                     cancelSelection()
                 }
             }
             Button("取消", role: .cancel) {}
-        } message: { _ in Text("之后可在已删除中恢复。") }
+        } message: { request in
+            Text(request.allIdeas
+                 ? "将把 \(request.ids.count) 条念头移入「已删除」，可随时恢复。项目本身会保留。"
+                 : "之后可在已删除中恢复。")
+        }
         .alert("彻底删除这个念头？", isPresented: Binding(
             get: { purging != nil }, set: { if !$0 { purging = nil } }
         ), presenting: purging) { idea in
@@ -255,11 +271,11 @@ struct ProjectDetail: View {
             }
             .disabled(available.isEmpty)
             .accessibilityIdentifier("project-batch-toggle-all")
-            Button { pendingDeletion = selected } label: {
-                Text("删除").font(CosmosType.font(15)).foregroundStyle(Cosmos.surface)
-                    .padding(.horizontal, 26)
+            Button { pendingDeletion = DeletionRequest(ids: selected, allIdeas: false) } label: {
+                Text("删除").font(CosmosType.font(15))
+                    .foregroundStyle(selected.isEmpty ? Cosmos.secondary : Self.deletionInk)
                     .frame(minWidth: 44, minHeight: 44)
-                    .background(selected.isEmpty ? Cosmos.secondary : Cosmos.ink, in: Capsule())
+                    .contentShape(Rectangle())
             }
             .disabled(selected.isEmpty)
             .accessibilityIdentifier("project-batch-delete")
@@ -368,7 +384,7 @@ struct ProjectDetail: View {
         .padding(.top, 14)
     }
 
-    /// 正文长按进入多选。右侧独立把手交给系统拖放，正文点按仍打开编辑。
+    /// 正文长按进入多选。保留右侧独立拖动区，拖动时才显示念头预览。
     private func activeRow(_ idea: IdeaRecord, index: Int, numberColumn: CGFloat) -> some View {
         let number = String(format: "%02d", index)
         let edit = {
@@ -407,12 +423,15 @@ struct ProjectDetail: View {
                 }
                 .accessibilityAction(named: "删除") { softDelete(idea) }
 
-                Image(systemName: "line.3.horizontal")
-                    .font(.system(size: 13))
-                    .foregroundStyle(secondary)
+                Color.clear
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
-                    .draggable(ProjectIdeaReorder(id: idea.id, scope: reorderScope))
+                    .draggable(ProjectIdeaReorder(id: idea.id, scope: reorderScope)) {
+                        ideaPreview(idea, number: number, numberColumn: numberColumn)
+                            .frame(maxWidth: 260).padding(12)
+                            .background(Cosmos.surface, in: RoundedRectangle(cornerRadius: 16))
+                    }
+                    .accessibilityElement(children: .ignore)
                     .accessibilityLabel("拖动第\(number)条念头排序")
                     .accessibilityIdentifier("project-reorder-handle")
                     .accessibilityAction(named: "上移") { moveIdea(idea.id, by: -1) }
@@ -575,15 +594,33 @@ struct ProjectDetail: View {
         }
     }
 
-    /// 空稿时只保留轻量的常用复制入口，视觉收窄但触控高度不缩小。
-    private var copyButtons: some View {
-        Button { copyProject(.active) } label: {
-            Label("复制项目和想法", systemImage: "doc.on.doc")
-                .font(.footnote).foregroundStyle(Cosmos.secondary)
-                .frame(minHeight: 44).contentShape(Rectangle())
+    /// 空稿时左侧删除全部，右侧复制。删除仍要二次确认，且不清空已删除区。
+    private func projectActionsBar(active: [IdeaRecord]) -> some View {
+        HStack(spacing: 12) {
+            Spacer(minLength: 0)
+            Button {
+                swipeReveal = nil
+                pendingDeletion = DeletionRequest(ids: Set(active.map(\.id)), allIdeas: true)
+            } label: {
+                Text("删除所有念头")
+                    .foregroundStyle(Self.deletionInk)
+                    .frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .disabled(active.isEmpty || capture?.isCapturing == true)
+            .accessibilityHint("确认后移入本项目的已删除，可恢复")
+            .accessibilityIdentifier("delete-project-ideas")
+            Spacer(minLength: 0)
+            Button { copyProject(.active) } label: {
+                Label("复制项目和想法", systemImage: "doc.on.doc")
+                    .foregroundStyle(Cosmos.secondary)
+                    .frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("copy-project-active")
+            Spacer(minLength: 0)
         }
+        .font(.footnote)
         .buttonStyle(.plain)
-        .accessibilityIdentifier("copy-project-active")
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     /// 写入剪贴板并立即播报提示。提示沿用页面现有的三秒寿命。

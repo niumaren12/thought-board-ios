@@ -1725,7 +1725,59 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "2 个念头 · 已删除")).firstMatch.waitForExistence(timeout: 4))
     }
 
-    /// 复制选项跟随真实草稿内容，弹出键盘本身不改变显隐。
+    /// 空稿栏只清当前项目的有效念头，取消不改数据，确认后重开仍可恢复。
+    func testDeleteAllProjectIdeasConfirmsAndCanRestoreAfterRelaunch() {
+        continueAfterFailure = false
+        let app = launchProjectSample()
+        let remove = app.buttons["delete-project-ideas"]
+        let copy = app.buttons["copy-project-active"]
+        let count = app.staticTexts["project-count"]
+        XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        XCTAssertEqual(remove.label, "删除所有念头")
+        XCTAssertLessThan(remove.frame.maxX, copy.frame.minX)
+        XCTAssertGreaterThanOrEqual(remove.frame.height, 44)
+        capture("项目操作-左删右复制", in: app)
+        remove.tap()
+        let alert = app.alerts["删除「书房」的所有念头？"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 4))
+        XCTAssertTrue(alert.staticTexts["将把 3 条念头移入「已删除」，可随时恢复。项目本身会保留。"].exists)
+        capture("项目操作-删除全部确认", in: app)
+        alert.buttons["取消"].tap()
+        XCTAssertEqual(count.label, "3 个念头 · 已删除 1")
+        remove.tap()
+        alert.buttons["全部删除"].tap()
+        XCTAssertTrue(count.wait(for: \.label, toEqual: "0 个念头 · 已删除 4", timeout: 5))
+        XCTAssertFalse(remove.isEnabled)
+        app.terminate()
+        app.launch()
+        openHomeDrawer(app)
+        XCTAssertEqual(named(drawerProjects(app), "周末").value as? String, "1 个念头")
+        named(drawerProjects(app), "书房").tap()
+        XCTAssertTrue(count.wait(for: \.label, toEqual: "0 个念头 · 已删除 4", timeout: 5))
+        app.buttons["project-deleted-toggle"].tap()
+        let note = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH %@", "比较几家装修报价。")).firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        note.swipeRight()
+        app.buttons["project-swipe-restore"].firstMatch.tap()
+        XCTAssertTrue(count.wait(for: \.label, toEqual: "1 个念头 · 已删除 3", timeout: 4))
+        XCTAssertTrue(remove.isEnabled)
+        XCTAssertTrue(app.buttons["第01条，比较几家装修报价。"].exists)
+    }
+
+    /// 失败时保留原计数和正文，允许再次操作。
+    func testDeleteAllProjectIdeasRollsBackOnFailure() {
+        continueAfterFailure = false
+        let app = launchProjectSample(failNextSave: true)
+        let remove = app.buttons["delete-project-ideas"]
+        remove.tap()
+        app.alerts["删除「书房」的所有念头？"].buttons["全部删除"].tap()
+        XCTAssertTrue(app.staticTexts["没能保存，念头还在这里。"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["project-count"].label, "3 个念头 · 已删除 1")
+        XCTAssertTrue(remove.isEnabled)
+        XCTAssertTrue(app.buttons["第01条，想要一盏暖一点的落地灯。"].exists)
+    }
+
+    /// 复制和删除入口跟随真实草稿内容，弹出键盘本身不改变显隐。
     func testProjectCopyControlsFollowDraft() {
         continueAfterFailure = false
         let app = launchProjectSample()
@@ -1759,6 +1811,7 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertFalse(all.exists)
         XCTAssertFalse(active.exists)
         XCTAssertFalse(ideas.exists)
+        XCTAssertFalse(app.buttons["delete-project-ideas"].exists)
         capture("22-键盘打开有稿隐藏复制", in: app)
         input.typeText(XCUIKeyboardKey.delete.rawValue)
         XCTAssertTrue(active.waitForExistence(timeout: 4))
@@ -1853,6 +1906,10 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertTrue(note.isSelected)
         XCTAssertTrue(app.staticTexts["已选 1"].exists)
         XCTAssertFalse(app.buttons["copy-project-all"].exists)
+        XCTAssertFalse(app.buttons["delete-project-ideas"].exists)
+        XCTAssertFalse(app.buttons["copy-project-active"].exists)
+        XCTAssertGreaterThanOrEqual(delete.frame.height, 44)
+        XCTAssertGreaterThan(delete.frame.minX, all.frame.maxX)
         capture("01b-长按默认选中", in: app)
         note.tap()
         XCTAssertFalse(delete.isEnabled)
