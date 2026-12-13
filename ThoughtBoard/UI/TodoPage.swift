@@ -85,8 +85,14 @@ struct TodoPage: View {
 
     private var dates: some View {
         HStack {
-            Text(day.formatted(.dateTime.weekday(.wide).locale(Locale(identifier: "zh_CN"))))
-                .font(.system(size: 30, weight: .bold))
+            let isToday = TodoPlan.key(day) == TodoPlan.key(appearance.date)
+            Text((isToday ? "今天 · " : "") + day.formatted(.dateTime.weekday(.wide).locale(Locale(identifier: "zh_CN"))))
+                .font(.system(size: 30, weight: .bold)).minimumScaleFactor(0.7)
+                .accessibilityIdentifier("todo-heading")
+            if !isToday {
+                Button("回到今天") { day = appearance.date }
+                    .font(.subheadline).frame(minHeight: 44).accessibilityIdentifier("todo-today")
+            }
             Spacer()
             Button { picking = true } label: {
                 Text(day.formatted(.dateTime.year().month().locale(Locale(identifier: "zh_CN"))) + " ›")
@@ -120,6 +126,15 @@ struct TodoPage: View {
                         .containerRelativeFrame(.horizontal, count: 7, spacing: 0)
                         .background(selected ? DaySlot.anytime.tint : .clear, in: RoundedRectangle(cornerRadius: 14))
                     }
+                    .overlay(alignment: .bottom) {
+                        if cal.isDate(date, inSameDayAs: appearance.date) {
+                            Circle().fill(Cosmos.ink).frame(width: 5, height: 5).padding(.bottom, 2)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .accessibilityLabel((cal.isDate(date, inSameDayAs: appearance.date) ? "今天，" : "") +
+                        date.formatted(.dateTime.month().day().weekday().locale(Locale(identifier: "zh_CN"))))
+                    .accessibilityIdentifier("todo-week-\(index)")
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }

@@ -230,7 +230,6 @@ struct MacBoardView: View {
                     Menu("复制项目", systemImage: "doc.on.doc") {
                         Button("全部，包括已删除") { copy(repository.copyContent(for: project, scope: .all).text) }
                         Button("项目名和有效念头") { copy(repository.copyContent(for: project, scope: .active).text) }
-                        Button("只复制有效念头") { copy(repository.copyContent(for: project, scope: .ideas).text) }
                     }
                     .fixedSize().accessibilityIdentifier("mac-copy-project")
                 }

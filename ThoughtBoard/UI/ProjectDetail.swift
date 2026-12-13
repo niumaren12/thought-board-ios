@@ -308,9 +308,6 @@ struct ProjectDetail: View {
                     swipeReveal = nil
                     onEditProject()
                 }
-                projectMenuItem("只复制想法", icon: "doc.on.doc", id: "copy-project-ideas") {
-                    copyProject(.ideas)
-                }
                 projectMenuItem("复制全部", icon: "doc.on.doc.fill", id: "copy-project-all") {
                     copyProject(.all)
                 }

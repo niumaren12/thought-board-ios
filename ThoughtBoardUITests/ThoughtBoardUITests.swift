@@ -135,6 +135,14 @@ final class ThoughtBoardUITests: XCTestCase {
         tab.tap()
         let check = app.buttons["todo-toggle"]
         XCTAssertTrue(check.waitForExistence(timeout: 6))
+        let heading = app.staticTexts["todo-heading"]
+        XCTAssertTrue(heading.label.hasPrefix("今天"))
+        let firstDay = app.buttons["todo-week-0"]
+        (firstDay.label.hasPrefix("今天") ? app.buttons["todo-week-1"] : firstDay).tap()
+        let backToday = app.buttons["todo-today"]
+        XCTAssertTrue(backToday.waitForExistence(timeout: 6))
+        backToday.tap()
+        XCTAssertTrue(check.waitForExistence(timeout: 6))
         capture("P3-今天", in: app)
         check.tap()
         XCTAssertTrue(check.waitForNonExistence(timeout: 5))
@@ -1263,7 +1271,16 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertEqual(direct.frame.maxX, app.frame.maxX - 22 - 14, accuracy: 1)
         capture("06-回收站列表计数和日期", in: app)
         row.tap()
-        XCTAssertTrue(row.exists)
+        let preview = app.buttons.matching(identifier: "trash-preview").firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 6))
+        capture("A-回收站展开", in: app)
+        preview.tap()
+        XCTAssertTrue(app.staticTexts["trash-readonly"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.textViews["idea-editor"].exists)
+        app.buttons["trash-preview-close"].tap()
+        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        row.tap()
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 6))
         XCTAssertFalse(app.buttons["project-actions"].exists)
         row.swipeRight()
         let restore = app.buttons["trash-restore"]
@@ -1736,7 +1753,7 @@ final class ThoughtBoardUITests: XCTestCase {
         entry.tap()
         openProjectCopy(in: app)
         XCTAssertTrue(app.buttons["copy-project-all"].waitForExistence(timeout: 4))
-        for identifier in ["copy-project-all", "copy-project-ideas", "project-edit"] {
+        for identifier in ["copy-project-all", "project-edit"] {
             let option = app.buttons[identifier]
             for _ in 0..<4 {
                 if option.isHittable { break }
@@ -1938,7 +1955,7 @@ final class ThoughtBoardUITests: XCTestCase {
         let input = app.textViews["project-idea-input"]
         openProjectCopy(in: app)
         XCTAssertGreaterThanOrEqual(all.frame.height, 44)
-        XCTAssertLessThan(ideas.frame.midY, all.frame.midY)
+        XCTAssertFalse(ideas.exists)
         XCTAssertEqual(all.label, "复制全部")
         capture("20-更多复制选项", in: app)
         all.tap()
@@ -1951,9 +1968,6 @@ final class ThoughtBoardUITests: XCTestCase {
         let toast = app.staticTexts["已复制 3 条念头"]
         let gone = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !toast.exists }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed)
-        openProjectCopy(in: app)
-        ideas.tap()
-        XCTAssertTrue(toast.waitForExistence(timeout: 3))
         input.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(active.isHittable)
@@ -2272,7 +2286,7 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertFalse(app.buttons["copy-project-all"].exists)
         app.buttons["project-actions"].tap()
         XCTAssertTrue(app.buttons["copy-project-all"].waitForExistence(timeout: 4))
-        XCTAssertTrue(app.buttons["copy-project-ideas"].isHittable)
+        XCTAssertFalse(app.buttons["copy-project-ideas"].exists)
     }
 
     func testHoldVoiceSwipeUpCancelsOnlyCurrentPress() {

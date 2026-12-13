@@ -60,11 +60,12 @@ final class MacBoardUITests: XCTestCase {
         let menu = app.descendants(matching: .any).matching(identifier: "mac-copy-project").firstMatch
         XCTAssertTrue(menu.waitForExistence(timeout: 6))
         for (label, includesProject, includesDeleted) in [
-            ("全部，包括已删除", true, true), ("项目名和有效念头", true, false), ("只复制有效念头", false, false)
+            ("全部，包括已删除", true, true), ("项目名和有效念头", true, false)
         ] {
             menu.click()
             let option = app.menuItems[label]
             XCTAssertTrue(option.waitForExistence(timeout: 6))
+            XCTAssertFalse(app.menuItems["只复制有效念头"].exists)
             option.click()
             let text = (try? String(contentsOf: proof, encoding: .utf8)) ?? ""
             XCTAssertTrue(text.contains("窗边留一块写字的地方"))

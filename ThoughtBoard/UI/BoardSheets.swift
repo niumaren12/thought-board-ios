@@ -540,6 +540,8 @@ enum LocalMenuAction {
 
 /// 未归类念头可以逐条恢复。项目内删除的念头仍在所属项目中管理。
 struct ProjectTrash: View {
+    @State private var expanded: Set<UUID> = []
+    @State private var reading: IdeaRecord?
     let repository: BoardRepository
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -595,6 +597,24 @@ struct ProjectTrash: View {
                     LazyVStack(spacing: 10) {
                         ForEach(projects) { project in
                             projectRow(project, count: counts[project.id]?.count ?? 0)
+                            if expanded.contains(project.id) {
+                                let items = repository.activeIdeas(in: project.id) + repository.deletedIdeas(in: project.id)
+                                ForEach(items) { item in
+                                    Button { reading = item } label: {
+                                        HStack {
+                                            Text((item.deletedAt == nil ? "" : "［已删除］") + item.listTitle)
+                                                .lineLimit(2).multilineTextAlignment(.leading)
+                                            Spacer()
+                                            Image(systemName: "chevron.right").font(.caption)
+                                        }
+                                        .font(.subheadline).foregroundStyle(Cosmos.ink)
+                                        .padding(.horizontal, 12).frame(minHeight: 48)
+                                        .background(.white, in: RoundedRectangle(cornerRadius: 14))
+                                    }
+                                    .padding(.leading, 22).buttonStyle(.plain)
+                                    .accessibilityIdentifier("trash-preview")
+                                }
+                            }
                         }
                         ForEach(ideas) { idea in
                             ideaRow(idea)
@@ -609,6 +629,17 @@ struct ProjectTrash: View {
         }
         .background(appearance.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
+        .sheet(item: $reading) { item in
+            NavigationStack {
+                ScrollView {
+                    Text(item.fullText).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(22).accessibilityIdentifier("trash-readonly")
+                }
+                .background(appearance.background)
+                .navigationTitle("查看内容").navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button("完成") { reading = nil }.accessibilityIdentifier("trash-preview-close") }
+            }
+        }
         .alert(confirmation?.title ?? "", isPresented: Binding(
             get: { confirmation != nil },
             set: { if !$0 { confirmation = nil } }
@@ -699,7 +730,7 @@ struct ProjectTrash: View {
             .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
     }
 
-    /// 摘要包括项目内的全部念头，点行只收回已露出的操作。
+    /// 摘要包括项目内的全部念头，侧滑时先收起操作，普通点击展开只读列表。
     private func projectRow(_ project: ProjectRecord, count: Int) -> some View {
         let date = project.deletedAt?.formatted(.dateTime.month().day().locale(Locale(identifier: "zh_CN"))) ?? ""
         let detail = "\(count) 个念头 · 删除于 \(date)"
@@ -723,10 +754,20 @@ struct ProjectTrash: View {
                             .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                         Text(detail).font(.caption).foregroundStyle(Cosmos.secondary)
                     }
+                    if count > 0 {
+                        Image(systemName: expanded.contains(project.id) ? "chevron.down" : "chevron.right")
+                            .font(.caption)
+                    }
                 }
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
-                .onTapGesture { reveal = nil }
+                .onTapGesture {
+                    if reveal != nil { reveal = nil; return }
+                    guard count > 0 else { return }
+                    if !expanded.insert(project.id).inserted { expanded.remove(project.id) }
+                }
+                .accessibilityAddTraits(count > 0 ? .isButton : [])
+                .accessibilityHint(count == 0 ? "" : expanded.contains(project.id) ? "收起内容" : "展开内容")
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(project.name)
                 .accessibilityValue(detail)
