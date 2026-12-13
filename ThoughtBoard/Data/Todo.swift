@@ -28,6 +28,7 @@ enum DaySlot: String, CaseIterable, Codable, Sendable {
 extension IdeaRecord {
     var entryKind: EntryKind { kind ?? .idea }
     var listTitle: String {
+        if entryKind == .memo { return "备忘录 · " + memoTitle }
         if entryKind == .todo { return (completed ? "已完成 · " : "待办 · ") + text }
         return text
     }
@@ -36,6 +37,8 @@ extension IdeaRecord {
 
     /// 同步冲突另存时也必须保留待办信息。
     mutating func copyDetails(from other: IdeaRecord) {
+        title = other.title
+        mergedCount = other.mergedCount
         kind = other.kind
         isDone = other.isDone
         doneAt = other.doneAt

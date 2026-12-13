@@ -65,13 +65,13 @@ struct IdeaSummary: View {
     var body: some View {
         let colors = appearance.palette.colors.tints
         HStack(spacing: 12) {
-            Image(systemName: "bubble.left")
+            Image(systemName: idea.entryKind == .memo ? "doc.text" : (idea.entryKind == .todo ? "checkmark" : "bubble.left"))
                 .font(.system(size: 16))
                 .frame(width: 32, height: 32)
                 .background(Cosmos.color(colors[index % colors.count]), in: Circle())
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(idea.text)
+                Text(idea.entryKind == .memo ? idea.memoTitle : idea.text)
                     .font(.system(size: titleSize, weight: .medium))
                     .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
                 Text(detail ?? metadata)

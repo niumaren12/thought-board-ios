@@ -16,6 +16,8 @@ struct IdeaRecord: Identifiable, Equatable, Codable, Sendable {
     let createdAt: Date
     let updatedAt: Date
     let sortIndex: Int?
+    var title: String?
+    var mergedCount: Int?
     var kind: EntryKind?
     var isDone: Bool?
     var doneAt: Date?
@@ -63,6 +65,8 @@ final class StoredIdea {
     var createdAt: Date
     var updatedAt: Date
     var sortIndex: Int? = nil
+    var title: String?
+    var mergedCount: Int?
     var kindRaw: String?
     var isDone: Bool?
     var doneAt: Date?
@@ -92,6 +96,8 @@ final class StoredIdea {
 
     /// 同步更新和本地转换共用，原有排序、时间和正文由调用方维护。
     func applyDetails(_ record: IdeaRecord) {
+        title = record.title
+        mergedCount = record.mergedCount
         kindRaw = record.kind?.rawValue
         isDone = record.isDone
         doneAt = record.doneAt
@@ -113,6 +119,8 @@ final class StoredIdea {
             projectID: projectID, deletedAt: deletedAt,
             createdAt: createdAt, updatedAt: updatedAt, sortIndex: sortIndex
         )
+        value.title = title
+        value.mergedCount = mergedCount
         value.kind = kindRaw.flatMap(EntryKind.init(rawValue:))
         value.isDone = isDone
         value.doneAt = doneAt

@@ -155,6 +155,9 @@ struct BoardView: View {
             if page == .organize {
                 OrganizeView(repository: repository, notice: notice, onNotice: show,
                              openMenu: openMenu, switchPage: { page = $0 })
+            } else if page == .memos {
+                MemoPage(repository: repository, notice: notice, search: openSearch,
+                         create: { route = .memo(nil, $0) }, open: openIdea, switchPage: { page = $0 })
             } else if page == .todos {
                 TodoPage(repository: repository, notice: notice, openMenu: openMenu,
                          switchPage: { page = $0 }, schedule: { route = .schedule($0) },
@@ -622,12 +625,17 @@ struct BoardView: View {
     /// 固定打开时的快照，远端刷新不能覆盖还在编辑的正文。
     private func openIdea(_ id: UUID) {
         editingIdea = repository.ideas.first { $0.id == id && $0.deletedAt == nil }
-        if editingIdea != nil { route = .idea(id) }
+        if let editingIdea {
+            route = editingIdea.entryKind == .memo ? .memo(editingIdea, nil) : .idea(id)
+        }
     }
 
     @ViewBuilder
     private func sheet(_ value: BoardRoute) -> some View {
         switch value {
+        case .memo(let item, let project):
+            MemoEditor(repository: repository, original: item, projectID: project,
+                       close: { route = nil }, onNotice: show)
         case .schedule(let request):
             TodoSheet(request: request, repository: repository, close: { route = nil }) { result in
                 route = nil
@@ -767,10 +775,12 @@ private enum BoardDestination: Hashable {
 }
 
 private enum BoardRoute: Identifiable {
+    case memo(IdeaRecord?, UUID?)
     case schedule(TodoRequest)
     case classify(UUID), idea(UUID), project(UUID?), about, sync
     var id: String {
         switch self {
+        case .memo(let item, _): "memo-\(item?.id.uuidString ?? "new")"
         case .schedule(let request): "schedule-\(request.id)"
         case .classify(let id): "classify-\(id)"
         case .idea(let id): "idea-\(id)"

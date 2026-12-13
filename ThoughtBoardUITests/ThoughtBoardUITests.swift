@@ -1,6 +1,57 @@
 import XCTest
 
 final class ThoughtBoardUITests: XCTestCase {
+    /// 标题和正文独立保存。用户从搜索结果回到编辑器后可继续写，再从待办查看副本。
+    func testMemoEditSearchAndTaskKeepsOriginal() {
+        continueAfterFailure = false
+        let app = launchList(sample: "home-notes")
+        let tab = app.buttons["tab-memos"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 8))
+        tab.tap()
+        app.buttons["memo-new"].tap()
+        let title = app.descendants(matching: .any)["memo-title"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 6))
+        title.tap()
+        title.typeText("Garden")
+        let body = app.textViews["memo-text"]
+        body.tap()
+        body.typeText("Water flowers")
+        XCTAssertTrue(app.staticTexts["memo-details"].waitForExistence(timeout: 8))
+        capture("P4-编辑", in: app)
+        app.buttons["memo-done"].tap()
+        let card = app.buttons["memo-card"]
+        XCTAssertTrue(card.waitForExistence(timeout: 6))
+        capture("P4-列表", in: app)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(tab.waitForExistence(timeout: 8))
+        tab.tap()
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        app.buttons["memo-search"].tap()
+        let query = app.textFields["search-query"]
+        XCTAssertTrue(query.waitForExistence(timeout: 6))
+        query.tap()
+        query.typeText("garden")
+        let result = app.buttons["search-result"]
+        XCTAssertTrue(result.waitForExistence(timeout: 6))
+        result.tap()
+        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        XCTAssertEqual(body.value as? String, "Water flowers")
+        XCTAssertEqual(title.value as? String, "Garden")
+        app.buttons["memo-to-todo"].tap()
+        let save = app.buttons["todo-save"]
+        XCTAssertTrue(save.waitForExistence(timeout: 6))
+        save.tap()
+        XCTAssertTrue(app.buttons["search-back"].wait(for: \.isHittable, toEqual: true, timeout: 8))
+        app.buttons["search-back"].tap()
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        app.buttons["tab-todos"].tap()
+        let task = app.buttons["todo-row"]
+        XCTAssertTrue(task.waitForExistence(timeout: 6))
+        XCTAssertTrue(task.label.contains("Garden"))
+    }
+
+
     /// 实际从首页打开编辑器，转换后切到待办并完成，重开后仍保留在折叠组。
     func testTodoFromIdeaCompletesAndReopens() {
         continueAfterFailure = false

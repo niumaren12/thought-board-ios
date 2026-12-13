@@ -49,7 +49,10 @@ struct MacBoardView: View {
             original = idea
             self.project = project
             let text = idea?.text ?? ""
-            if let newline = text.firstIndex(where: \.isNewline) {
+            if idea?.entryKind == .memo {
+                title = idea?.title ?? ""
+                remainder = text
+            } else if let newline = text.firstIndex(where: \.isNewline) {
                 title = String(text[..<newline])
                 separator = String(text[newline])
                 remainder = String(text[text.index(after: newline)...])
@@ -59,9 +62,14 @@ struct MacBoardView: View {
             }
         }
 
-        var text: String { title + (remainder.map { separator + $0 } ?? "") }
+        var text: String {
+            original?.entryKind == .memo ? remainder ?? "" : title + (remainder.map { separator + $0 } ?? "")
+        }
         var isBlank: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        var dirty: Bool { text != (original?.text ?? "") || project != original?.projectID }
+        var dirty: Bool {
+            text != (original?.text ?? "") || project != original?.projectID
+                || (original?.entryKind == .memo && title != (original?.title ?? ""))
+        }
     }
 
     private struct ProjectForm: Identifiable {
@@ -457,7 +465,11 @@ struct MacBoardView: View {
         perform {
             let earlierConflicts = sync.conflicts.count
             if let original = draft.original {
-                try repository.saveEditedIdea(original, text: draft.text, projectID: draft.project, host: true)
+                if original.entryKind == .memo {
+                    try repository.saveMemo(original, title: draft.title, text: draft.text, projectID: draft.project)
+                } else {
+                    try repository.saveEditedIdea(original, text: draft.text, projectID: draft.project, host: true)
+                }
             } else {
                 try repository.createIdea(text: draft.text, source: .typed, projectID: draft.project, id: draft.id)
             }

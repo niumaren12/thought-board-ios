@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum BoardPage { case ideas, todos, organize }
+enum BoardPage { case ideas, todos, memos, organize }
 
 /// 页面切换只更新选中状态，语音快记仍由首页统一处理。
 struct BoardTabs: View {
@@ -11,6 +11,7 @@ struct BoardTabs: View {
         HStack(spacing: 6) {
             tab("念头", icon: "bubble.left", target: .ideas, id: "tab-ideas")
             tab("待办", icon: "checkmark", target: .todos, id: "tab-todos")
+            tab("备忘录", icon: "doc.text", target: .memos, id: "tab-memos")
             tab("整理", icon: "square.grid.2x2", target: .organize, id: "tab-organize")
         }
         .padding(.vertical, 6).padding(.horizontal, 9)

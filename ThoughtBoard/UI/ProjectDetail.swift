@@ -541,7 +541,7 @@ struct ProjectDetail: View {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 rowNumber(number, width: numberColumn, color: deletedNumber)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(idea.text).font(CosmosType.font(15)).lineSpacing(4)
+                    Text(idea.listTitle).font(CosmosType.font(15)).lineSpacing(4)
                         .strikethrough(true, color: secondary).foregroundStyle(secondary)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityLabel("已删除，第\(number)条，\(idea.text)")

@@ -226,7 +226,9 @@ final class BoardRepository {
         let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !keyword.isEmpty, limit > 0 else { return [] }
         let matches = visibleIdeas.filter { idea in
-            return idea.text.range(of: keyword, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) != nil
+            let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
+            return idea.text.range(of: keyword, options: options) != nil
+                || idea.title?.range(of: keyword, options: options) != nil
         }
         return Array(matches.prefix(limit))
     }
@@ -313,7 +315,7 @@ final class BoardRepository {
         let records = scope == .all ? active + deletedIdeas(in: project.id) : active
         let numberedIdeas = records.enumerated().map { index, idea in
             let marker = idea.deletedAt == nil ? "" : "［已删除］"
-            return "\(index + 1). \(marker)\(idea.text)"
+            return "\(index + 1). \(marker)\(idea.fullText)"
         }
         let sections = scope == .ideas ? numberedIdeas : [project.name] + numberedIdeas
         return (sections.joined(separator: "\n\n"), records.count)
@@ -1003,6 +1005,86 @@ extension BoardRepository {
             row.doneAt = original.completed ? nil : now
             row.doneChangedAt = now
             row.updatedAt = now
+        }
+    }
+}
+
+extension BoardRepository {
+    var memos: [IdeaRecord] { visibleIdeas.filter { $0.entryKind == .memo } }
+
+    /// 首次保存与编辑使用相同校验，拒绝用过期编辑器覆盖另一台设备的新内容。
+    @discardableResult
+    func saveMemo(_ original: IdeaRecord?, title: String, text: String, projectID: UUID?) throws -> IdeaRecord {
+        try validate(text: text)
+        let project = try projectID.map(requireProject)
+        let now = Date()
+        let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let savedTitle = clean.isEmpty ? nil : clean
+        let row: StoredIdea
+        let rank: Int?
+        if let original {
+            guard original.entryKind == .memo, original.deletedAt == nil,
+                  let current = try matchingIdeas([original]).first else { throw BoardRepositoryError.invalidIdeaState }
+            if let id = original.projectID { _ = try requireProject(id) }
+            if original.title == savedTitle && text == original.text && original.projectID == projectID { return original }
+            row = current
+            rank = try projectID == original.projectID ? current.sortIndex : firstSortIndex(in: projectID)
+        } else {
+            rank = try firstSortIndex(in: projectID)
+            row = StoredIdea(IdeaRecord(id: UUID(), text: text, originalText: nil, source: .typed,
+                projectID: projectID, deletedAt: nil, createdAt: now, updatedAt: now, sortIndex: rank))
+        }
+        try commit {
+            if original == nil {
+                row.kindRaw = EntryKind.memo.rawValue
+                row.kindChangedAt = now
+                context.insert(row)
+            }
+            row.title = savedTitle
+            row.text = text
+            row.updatedAt = now
+            row.projectID = projectID
+            row.sortIndex = rank
+            project?.updatedAt = now
+        }
+        return row.record
+    }
+
+    /// 同一事务软删除原条并插入合并结果。撤销之前保存原排序和时间。
+    func mergeMemo(_ preview: MemoPreview, title: String) throws -> MemoMergeUndo {
+        let rows = try matchingIdeas(preview.sources)
+        for id in Set(preview.sources.compactMap(\.projectID)) { _ = try requireProject(id) }
+        try validate(text: preview.text)
+        let now = Date()
+        let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        var memo = IdeaRecord(id: UUID(), text: preview.text, originalText: nil, source: .typed,
+            projectID: preview.projectID, deletedAt: nil, createdAt: now, updatedAt: now,
+            sortIndex: try firstSortIndex(in: preview.projectID))
+        memo.kind = .memo
+        memo.kindChangedAt = now
+        memo.title = clean.isEmpty ? nil : clean
+        memo.mergedCount = rows.count
+        try commit {
+            context.insert(StoredIdea(memo))
+            for row in rows {
+                row.deletedAt = now
+                row.updatedAt = now
+            }
+        }
+        return MemoMergeUndo(memo: memo, before: preview.sources, after: rows.map(\.record))
+    }
+
+    /// 不删除用户已继续编辑过的备忘录，也不覆盖已单独恢复的念头。
+    func undoMergeMemo(_ undo: MemoMergeUndo) throws {
+        let rows = try matchingIdeas(undo.after)
+        guard let memo = try matchingIdeas([undo.memo]).first else { throw BoardRepositoryError.invalidIdeaState }
+        for id in Set(undo.before.compactMap(\.projectID)) { _ = try requireProject(id) }
+        try commit {
+            context.delete(memo)
+            for (row, source) in zip(rows, undo.before) {
+                row.deletedAt = source.deletedAt
+                row.updatedAt = source.updatedAt
+            }
         }
     }
 }

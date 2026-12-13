@@ -81,7 +81,8 @@ struct IdeaSearchView: View {
                         .accessibilityIdentifier("search-count")
                     ForEach(Array(matches.enumerated()), id: \.element.id) { index, idea in
                         let project = idea.projectID.flatMap { projectNames[$0] } ?? "未归类"
-                        result(idea, index: index, project: idea.entryKind == .todo ? "待办 · " + project : project)
+                        let prefix = idea.entryKind == .todo ? "待办 · " : (idea.entryKind == .memo ? "备忘录 · " : "")
+                        result(idea, index: index, project: prefix + project)
                     }
                 }
                 .padding(.bottom, 12)
@@ -100,8 +101,8 @@ struct IdeaSearchView: View {
 
     /// 使用正文开头作为摘要，辅助功能朗读项目和日期。
     private func result(_ idea: IdeaRecord, index: Int, project: String) -> some View {
-        let excerpt = String(idea.text.prefix(140))
-        let summary = excerpt == idea.text ? excerpt : excerpt + "…"
+        let excerpt = String(idea.fullText.prefix(140))
+        let summary = excerpt == idea.fullText ? excerpt : excerpt + "…"
         let date = idea.createdAt.formatted(date: .abbreviated, time: .omitted)
         return Button {
             queryFocused = false

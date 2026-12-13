@@ -1,0 +1,53 @@
+{
+  "exportedAt" : "2026-12-13T12:33:22.051Z",
+  "ideas" : [
+    {
+      "createdAt" : "2026-12-13T12:33:21.842Z",
+      "dayChangedAt" : "2026-12-13T12:33:21.842Z",
+      "doneAt" : "2026-12-13T12:33:21.844Z",
+      "doneChangedAt" : "2026-12-13T12:33:21.844Z",
+      "id" : "77D8B6D2-D6E0-49E3-B813-9347ECCE9172",
+      "isDone" : true,
+      "kind" : "todo",
+      "kindChangedAt" : "2026-12-13T12:33:21.842Z",
+      "plannedDate" : "2030-01-01",
+      "slotChangedAt" : "2026-12-13T12:33:21.842Z",
+      "sortIndex" : -2,
+      "source" : "typed",
+      "text" : "示例完成项",
+      "timeSlot" : "anytime",
+      "updatedAt" : "2026-12-13T12:33:21.844Z"
+    },
+    {
+      "createdAt" : "2026-12-13T12:33:21.833Z",
+      "dayChangedAt" : "2026-12-13T12:33:21.839Z",
+      "id" : "EA3333EF-7C9A-4146-8231-7F0C741486A4",
+      "kind" : "todo",
+      "kindChangedAt" : "2026-12-13T12:33:21.839Z",
+      "originalText" : "示例提醒",
+      "plannedDate" : "2030-01-01",
+      "projectID" : "FCC43171-F94E-4608-92A7-B9234BE39C2A",
+      "reminderAt" : "2030-01-01T13:00:00.000Z",
+      "reminderChangedAt" : "2026-12-13T12:33:21.839Z",
+      "slotChangedAt" : "2026-12-13T12:33:21.839Z",
+      "sortIndex" : -2,
+      "source" : "speech",
+      "text" : "示例提醒",
+      "timeSlot" : "afternoon",
+      "updatedAt" : "2026-12-13T12:33:21.839Z"
+    }
+  ],
+  "projects" : [
+    {
+      "colorToken" : "sage",
+      "createdAt" : "2026-12-13T12:33:21.043Z",
+      "id" : "FCC43171-F94E-4608-92A7-B9234BE39C2A",
+      "name" : "示例书架",
+      "updatedAt" : "2026-12-13T12:33:21.833Z"
+    }
+  ],
+  "schemaVersion" : 3,
+  "settings" : {
+    "driftEnabled" : false
+  }
+}

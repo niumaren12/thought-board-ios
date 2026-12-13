@@ -1,7 +1,6 @@
 import Foundation
-import SwiftUI
-import UniformTypeIdentifiers
 
+/// 导出和旧版校验不依赖界面框架，文件选择器在 Platform 中。
 struct BoardExportSnapshot: Codable {
     private struct Settings: Codable {
         let driftEnabled: Bool
@@ -15,7 +14,7 @@ struct BoardExportSnapshot: Codable {
 
     /// 记录导出时已经提交的模型快照，存入当前漂浮设置。
     init(exportedAt: Date, projects: [ProjectRecord], ideas: [IdeaRecord], driftEnabled: Bool) {
-        schemaVersion = 3
+        schemaVersion = 4
         self.exportedAt = exportedAt
         self.projects = projects
         self.ideas = ideas
@@ -30,7 +29,7 @@ struct BoardExportSnapshot: Codable {
             return try Date.ISO8601FormatStyle(includingFractionalSeconds: true, timeZone: .gmt).parse(value)
         }
         let result = try decoder.decode(Self.self, from: data)
-        guard (2...3).contains(result.schemaVersion) else { throw BoardSyncError.wrongVersion }
+        guard (2...4).contains(result.schemaVersion) else { throw BoardSyncError.wrongVersion }
         try BoardSyncSnapshot(ideas: result.ideas, projects: result.projects).validate()
         return result
     }
@@ -45,28 +44,5 @@ struct BoardExportSnapshot: Codable {
             try container.encode(utc.format(date))
         }
         return try encoder.encode(self)
-    }
-}
-
-struct BoardExportDocument: FileDocument {
-    static let readableContentTypes: [UTType] = [.json]
-    let data: Data
-
-    /// 将生成的 JSON 交给系统文件导出器。
-    init(data: Data) {
-        self.data = data
-    }
-
-    /// 满足系统文档协议，编辑界面没有导入入口。
-    init(configuration: ReadConfiguration) throws {
-        guard let data = configuration.file.regularFileContents else {
-            throw CocoaError(.fileReadCorruptFile)
-        }
-        self.data = data
-    }
-
-    /// 让系统负责保存到用户选择的位置，应用不额外创建常驻导出副本。
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: data)
     }
 }

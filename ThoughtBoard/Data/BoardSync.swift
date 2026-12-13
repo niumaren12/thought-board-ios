@@ -63,7 +63,8 @@ struct BoardSyncConflict: Identifiable, Codable, Equatable, Sendable {
 
     private static func describe(_ record: IdeaRecord?) -> String {
         guard let record else { return "已彻底删除" }
-        return record.deletedAt == nil ? record.text : "［已删除］\n" + record.text
+        let content = record.entryKind == .memo ? record.memoTitle + "\n" + record.text : record.text
+        return record.deletedAt == nil ? content : "［已删除］\n" + content
     }
 
     private static func describe(_ record: ProjectRecord?) -> String {
@@ -81,7 +82,7 @@ struct BoardSyncConflict: Identifiable, Codable, Equatable, Sendable {
 
 /// 首帧不含任何用户资料。先校验能力，再传请求和快照。
 struct SyncHello: Codable {
-    static let current = 2
+    static let current = 3
     let version: Int
     let hello: Bool
 
@@ -200,10 +201,18 @@ enum BoardSyncMerge {
         var merged = IdeaRecord(id: current.id, text: text, originalText: current.originalText, source: current.source,
                                 projectID: project, deletedAt: deletion, createdAt: current.createdAt,
                                 updatedAt: max(current.updatedAt, incoming.updatedAt), sortIndex: order)
+        merged.title = field(base.title, incoming.title, current.title, conflict: &conflict)
+        merged.mergedCount = current.mergedCount ?? incoming.mergedCount
         merged.mergeDetails(base: base, incoming: incoming, current: current)
         if conflict {
-            var alternative = incoming
+            // 仅替换有分歧的值，避免处理标题冲突时覆盖另一端单独改过的正文。
+            var alternative = IdeaRecord(id: merged.id, text: incoming.text == base.text ? text : incoming.text,
+                originalText: merged.originalText, source: merged.source,
+                projectID: incoming.projectID == base.projectID ? project : incoming.projectID,
+                deletedAt: deletion, createdAt: merged.createdAt, updatedAt: merged.updatedAt,
+                sortIndex: incoming.sortIndex == base.sortIndex ? order : incoming.sortIndex)
             alternative.copyDetails(from: merged)
+            if incoming.title != base.title { alternative.title = incoming.title }
             conflicts.append(BoardSyncConflict(.idea(current: merged, incoming: alternative)))
         }
         return merged
