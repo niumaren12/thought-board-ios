@@ -66,11 +66,13 @@ final class BoardRepository {
             let id: UUID
             let index: Int?
             let deleted: Bool
+            let waitingIn: UUID?
 
             init(_ idea: IdeaRecord) {
                 id = idea.id
                 index = idea.sortIndex
                 deleted = idea.deletedAt != nil
+                waitingIn = idea.waitingIn
             }
         }
 
@@ -198,6 +200,7 @@ final class BoardRepository {
     }
 
     private static func displayIdeaOrder(_ a: IdeaRecord, _ b: IdeaRecord) -> Bool {
+        if a.isWaiting != b.isWaiting { return !a.isWaiting }
         switch (a.sortIndex, b.sortIndex) {
         case (nil, nil):
             return newestFirst(a.createdAt, a.id, b.createdAt, b.id)
@@ -265,6 +268,21 @@ final class BoardRepository {
         return index
     }
 
+    /// 跨组只改变当前念头的归组，回到原组时保留它的排序值。
+    func setWaiting(_ original: IdeaRecord, waiting: Bool) throws -> IdeaOrderUndo {
+        guard let id = original.projectID, original.entryKind == .idea, original.deletedAt == nil,
+              original.isWaiting != waiting else { throw BoardRepositoryError.invalidIdeaState }
+        _ = try requireProject(id)
+        let row = try requireIdea(original.id)
+        guard row.record == original else { throw BoardRepositoryError.invalidIdeaState }
+        let before = projectSlots(id).map(IdeaOrderUndo.Slot.init)
+        try commit { row.waitingIn = waiting ? id : nil }
+        let token = UUID()
+        latestReorder[id] = token
+        return IdeaOrderUndo(projectID: id, token: token, before: before,
+                             after: projectSlots(id).map(IdeaOrderUndo.Slot.init))
+    }
+
     /// 只重排有效念头在现有槽位里的次序，已删除念头保留其恢复位置。
     @discardableResult
     func reorderIdeas(_ ids: [UUID], in projectID: UUID) throws -> IdeaOrderUndo? {
@@ -292,9 +310,12 @@ final class BoardRepository {
         guard latestReorder[undo.projectID] == undo.token,
               projects.contains(where: { $0.id == undo.projectID }),
               projectSlots(undo.projectID).map(IdeaOrderUndo.Slot.init) == undo.after else { return false }
-        let original = try undo.before.map { (idea: try requireIdea($0.id), index: $0.index) }
+        let original = try undo.before.map { (idea: try requireIdea($0.id), index: $0.index, waiting: $0.waitingIn) }
         try commit {
-            for slot in original { slot.idea.sortIndex = slot.index }
+            for slot in original {
+                slot.idea.sortIndex = slot.index
+                slot.idea.waitingIn = slot.waiting
+            }
         }
         latestReorder[undo.projectID] = nil
         return true
@@ -312,10 +333,13 @@ final class BoardRepository {
     /// 复制的次序和编号对应项目详情，已删除念头沿用详情中的续号和标记。
     func copyContent(for project: ProjectRecord, scope: ProjectCopyScope) -> (text: String, count: Int) {
         let active = activeIdeas(in: project.id)
-        let records = scope == .all ? active + deletedIdeas(in: project.id) : active
-        let numberedIdeas = records.enumerated().map { index, idea in
+        let records = scope == .all ? active + deletedIdeas(in: project.id) : active.filter { !$0.isWaiting }
+        var number = 0
+        let numberedIdeas = records.map { idea in
+            if idea.isWaiting && idea.deletedAt == nil { return "［等等］\(idea.fullText)" }
+            number += 1
             let marker = idea.deletedAt == nil ? "" : "［已删除］"
-            return "\(index + 1). \(marker)\(idea.fullText)"
+            return "\(number). \(marker)\(idea.fullText)"
         }
         let sections = scope == .ideas ? numberedIdeas : [project.name] + numberedIdeas
         return (sections.joined(separator: "\n\n"), records.count)
@@ -364,6 +388,7 @@ final class BoardRepository {
         try commit {
             let now = Date()
             idea.text = text
+            if idea.projectID != projectID { idea.waitingIn = nil }
             idea.projectID = projectID
             idea.sortIndex = sortIndex
             idea.updatedAt = now
@@ -965,6 +990,7 @@ extension BoardRepository {
             for row in rows {
                 if originals.isEmpty { context.insert(row) }
                 if row.kindRaw != EntryKind.todo.rawValue {
+                    row.waitingIn = nil
                     row.kindRaw = EntryKind.todo.rawValue
                     row.kindChangedAt = now
                 }

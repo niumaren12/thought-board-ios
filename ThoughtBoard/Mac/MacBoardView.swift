@@ -311,7 +311,7 @@ struct MacBoardView: View {
     }
 
     private func ideaRow(_ idea: IdeaRecord) -> some View {
-        let lines = idea.listTitle.split(separator: "\n", maxSplits: 1)
+        let lines = ((idea.isWaiting ? "［等等］" : "") + idea.listTitle).split(separator: "\n", maxSplits: 1)
         return Button { selected = idea.id } label: {
             VStack(alignment: .leading, spacing: 5) {
                 Text(lines.first.map(String.init) ?? idea.text).font(.headline).lineLimit(1)
@@ -333,6 +333,11 @@ struct MacBoardView: View {
                     Button("上移一位") { reorder(idea, offset: -1) }
                     Button("下移一位") { reorder(idea, offset: 1) }
                 }
+                if idea.projectID != nil && idea.entryKind == .idea {
+                    Button(idea.isWaiting ? "移回念头" : "移入等等") {
+                        perform { _ = try repository.setWaiting(idea, waiting: !idea.isWaiting) }
+                    }
+                }
                 Button("移到已删除", role: .destructive) { perform { try repository.softDeleteIdea(idea.id) } }
             } else {
                 Button("恢复念头") { perform { try repository.restoreIdea(idea.id) } }
@@ -345,7 +350,19 @@ struct MacBoardView: View {
         List {
             ForEach(repository.deletedProjects) { project in
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(project.name).font(.headline)
+                    let items = repository.activeIdeas(in: project.id) + repository.deletedIdeas(in: project.id)
+                    if items.isEmpty {
+                        Text(project.name).font(.headline)
+                    } else {
+                        DisclosureGroup {
+                            ForEach(items) { item in
+                                let prefix = item.deletedAt != nil ? "［已删除］" : (item.isWaiting ? "［等等］" : "")
+                                Text(prefix + item.fullText).textSelection(.enabled).padding(.vertical, 4)
+                            }
+                        } label: {
+                            Text("\(project.name) · \(items.count)").font(.headline)
+                        }
+                    }
                     HStack {
                         Button("恢复") { perform { try repository.restoreProject(project.id); open(.project(project.id)) } }
                         Button("彻底删除", role: .destructive) { removal = .purgeProject(project.id) }
@@ -484,8 +501,10 @@ struct MacBoardView: View {
 
     private func reorder(_ idea: IdeaRecord, offset: Int) {
         guard let projectID = idea.projectID else { return }
-        var order = repository.activeIdeas(in: projectID).map(\.id)
-        guard let index = order.firstIndex(of: idea.id), order.indices.contains(index + offset) else { return }
+        let records = repository.activeIdeas(in: projectID)
+        var order = records.map(\.id)
+        guard let index = order.firstIndex(of: idea.id), order.indices.contains(index + offset),
+              records[index + offset].isWaiting == idea.isWaiting else { return }
         order.swapAt(index, index + offset)
         perform { try repository.reorderIdeas(order, in: projectID) }
     }

@@ -1,6 +1,31 @@
 import XCTest
 
 final class ThoughtBoardUITests: XCTestCase {
+    func testWaitingDropCopyFoldAndReturn() {
+        continueAfterFailure = false
+        let app = launchProjectSample()
+        let target = app.buttons["project-waiting"]
+        XCTAssertTrue(target.waitForExistence(timeout: 6))
+        let handles = app.descendants(matching: .any).matching(identifier: "project-reorder-handle")
+        func drag(_ index: Int, to item: XCUIElement) {
+            handles.element(boundBy: index).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .press(forDuration: 0.8, thenDragTo: item.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)),
+                       withVelocity: .slow, thenHoldForDuration: 0.45)
+        }
+        drag(0, to: target)
+        let waiting = app.buttons["等等，想要一盏暖一点的落地灯。"]
+        XCTAssertTrue(waiting.waitForExistence(timeout: 6))
+        capture("C-等等", in: app)
+        app.buttons["copy-project-active"].tap()
+        XCTAssertTrue(app.staticTexts["已复制 2 条念头"].waitForExistence(timeout: 6))
+        target.tap()
+        XCTAssertTrue(waiting.waitForNonExistence(timeout: 6))
+        target.tap()
+        XCTAssertTrue(waiting.waitForExistence(timeout: 6))
+        drag(2, to: app.buttons["第01条，比较几家装修报价。"])
+        XCTAssertTrue(app.buttons["第01条，想要一盏暖一点的落地灯。"].waitForExistence(timeout: 6))
+    }
+
     /// 卡片短滑显示操作，长滑才切换页面，不能碰到已经露出的按钮。
     private func shortSwipe(_ card: XCUIElement, right: Bool) {
         let point = card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))

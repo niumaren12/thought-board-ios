@@ -82,7 +82,7 @@ struct BoardSyncConflict: Identifiable, Codable, Equatable, Sendable {
 
 /// 首帧不含任何用户资料。先校验能力，再传请求和快照。
 struct SyncHello: Codable {
-    static let current = 3
+    static let current = 4
     let version: Int
     let hello: Bool
 
@@ -201,6 +201,8 @@ enum BoardSyncMerge {
         var merged = IdeaRecord(id: current.id, text: text, originalText: current.originalText, source: current.source,
                                 projectID: project, deletedAt: deletion, createdAt: current.createdAt,
                                 updatedAt: max(current.updatedAt, incoming.updatedAt), sortIndex: order)
+        let waiting = field(base.waitingIn, incoming.waitingIn, current.waitingIn, conflict: &conflict)
+        merged.waitingIn = waiting == project ? waiting : nil
         merged.title = field(base.title, incoming.title, current.title, conflict: &conflict)
         merged.mergedCount = current.mergedCount ?? incoming.mergedCount
         merged.mergeDetails(base: base, incoming: incoming, current: current)
@@ -212,6 +214,7 @@ enum BoardSyncMerge {
                 deletedAt: deletion, createdAt: merged.createdAt, updatedAt: merged.updatedAt,
                 sortIndex: incoming.sortIndex == base.sortIndex ? order : incoming.sortIndex)
             alternative.copyDetails(from: merged)
+            alternative.waitingIn = incoming.waitingIn == alternative.projectID ? incoming.waitingIn : nil
             if incoming.title != base.title { alternative.title = incoming.title }
             conflicts.append(BoardSyncConflict(.idea(current: merged, incoming: alternative)))
         }

@@ -37,6 +37,7 @@ extension IdeaRecord {
 
     /// 同步冲突另存时也必须保留待办信息。
     mutating func copyDetails(from other: IdeaRecord) {
+        waitingIn = other.waitingIn
         title = other.title
         mergedCount = other.mergedCount
         kind = other.kind

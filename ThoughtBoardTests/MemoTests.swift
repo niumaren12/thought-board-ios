@@ -49,7 +49,7 @@ final class MemoTests: XCTestCase {
         XCTAssertThrowsError(try repo.saveMemo(saved, title: "仅标题", text: " ", projectID: nil))
         XCTAssertEqual(repo.memos, [saved])
         let export = try BoardExportSnapshot.read(repo.exportData(driftEnabled: true))
-        XCTAssertEqual(export.schemaVersion, 4)
+        XCTAssertEqual(export.schemaVersion, 5)
         XCTAssertEqual(export.ideas.first?.entryKind, .memo)
         XCTAssertEqual(export.ideas.first?.text, saved.text)
         try repo.softDeleteIdea(saved.id)

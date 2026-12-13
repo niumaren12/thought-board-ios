@@ -14,7 +14,7 @@ struct BoardExportSnapshot: Codable {
 
     /// 记录导出时已经提交的模型快照，存入当前漂浮设置。
     init(exportedAt: Date, projects: [ProjectRecord], ideas: [IdeaRecord], driftEnabled: Bool) {
-        schemaVersion = 4
+        schemaVersion = 5
         self.exportedAt = exportedAt
         self.projects = projects
         self.ideas = ideas
@@ -29,7 +29,7 @@ struct BoardExportSnapshot: Codable {
             return try Date.ISO8601FormatStyle(includingFractionalSeconds: true, timeZone: .gmt).parse(value)
         }
         let result = try decoder.decode(Self.self, from: data)
-        guard (2...4).contains(result.schemaVersion) else { throw BoardSyncError.wrongVersion }
+        guard (2...5).contains(result.schemaVersion) else { throw BoardSyncError.wrongVersion }
         try BoardSyncSnapshot(ideas: result.ideas, projects: result.projects).validate()
         return result
     }

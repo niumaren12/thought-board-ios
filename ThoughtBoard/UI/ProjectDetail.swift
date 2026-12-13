@@ -36,6 +36,8 @@ struct ProjectDetail: View {
     @ScaledMetric(relativeTo: .title) private var titleSize: CGFloat = 30
     @ScaledMetric private var ideaSize: CGFloat = 15
     @State private var showsDeleted = false
+    @State private var waitingExpanded = true
+    @State private var waitingTarget: Bool?
     @State private var purging: IdeaRecord?
     @State private var swipeReveal: ProjectSwipeReveal?
     @State private var showsProjectActions = false
@@ -66,6 +68,8 @@ struct ProjectDetail: View {
 
     var body: some View {
         let active = repository.activeIdeas(in: project.id)
+        let main = active.filter { !$0.isWaiting }
+        let waiting = active.filter(\.isWaiting)
         let deleted = repository.deletedIdeas(in: project.id)
         let numberColumn = indexWidth + CGFloat(max(0, String(active.count + deleted.count).count - 2)) * extraDigitWidth
 
@@ -75,7 +79,7 @@ struct ProjectDetail: View {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         header(activeCount: active.count, deletedCount: deleted.count)
                             .id(RowIdentity.header)
-                        ForEach(Array(active.enumerated()), id: \.element.id) { index, idea in
+                        ForEach(Array(main.enumerated()), id: \.element.id) { index, idea in
                             Group {
                                 if let batchSelection {
                                     batchRow(idea, index: index + 1, numberColumn: numberColumn,
@@ -91,11 +95,25 @@ struct ProjectDetail: View {
                                 .font(CosmosType.font(14)).foregroundStyle(secondary)
                                 .padding(.vertical, 18)
                         }
+                        waitingHeader(waiting.count)
+                        if waitingExpanded || batchSelection != nil {
+                            ForEach(waiting) { idea in
+                                Group {
+                                    if let batchSelection {
+                                        batchRow(idea, index: 0, numberColumn: numberColumn,
+                                                 selected: batchSelection.contains(idea.id))
+                                    } else {
+                                        activeRow(idea, index: 0, numberColumn: numberColumn)
+                                    }
+                                }
+                                .id(RowIdentity.active(idea.id))
+                            }
+                        }
                         if !deleted.isEmpty {
                             deletedToggle(count: deleted.count).disabled(batchSelection != nil)
                             if showsDeleted && batchSelection == nil {
                                 ForEach(Array(deleted.enumerated()), id: \.element.id) { index, idea in
-                                    deletedRow(idea, index: active.count + index + 1, numberColumn: numberColumn)
+                                    deletedRow(idea, index: main.count + index + 1, numberColumn: numberColumn)
                                         .id(RowIdentity.deleted(idea.id))
                                 }
                             }
@@ -245,7 +263,7 @@ struct ProjectDetail: View {
             .modifier(ActiveCardSurface(fill: selected ? Cosmos.color(ThemeTokens.Color.selectedCard) : Cosmos.surface))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("第\(number)条，\(idea.text)")
+        .accessibilityLabel(idea.isWaiting ? "等等，\(idea.text)" : "第\(number)条，\(idea.text)")
         .accessibilityAddTraits(selected ? .isSelected : [])
 
         // 多选中的横滑不执行操作，也不会被卡片视为点按。
@@ -377,8 +395,58 @@ struct ProjectDetail: View {
                 .background(Cosmos.color(ThemeTokens.Color.anytime), in: Capsule())
                 .accessibilityLabel("\(activeCount) 个念头 · 已删除 \(deletedCount)")
                 .accessibilityIdentifier("project-count")
+                .frame(minHeight: 44)
+                .background(waitingTarget == false ? Cosmos.thoughtStroke : Color.clear, in: Capsule())
+                .dropDestination(for: ProjectIdeaReorder.self) { items, _ in
+                    transfer(items, waiting: false)
+                } isTargeted: { waitingTarget = $0 ? false : nil }
         }
         .padding(.top, 14)
+    }
+
+    /// 即使没有内容也保留落点。折叠时拖入会重新展开。
+    private func waitingHeader(_ count: Int) -> some View {
+        Button {
+            waitingExpanded.toggle()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: waitingExpanded || batchSelection != nil ? "chevron.down" : "chevron.right")
+                Text("等等 · \(count)")
+                Spacer()
+                Text(count == 0 ? "拖到这里，复制时跳过" : "复制时跳过").font(.caption)
+            }
+            .font(.subheadline).foregroundStyle(Cosmos.color(ThemeTokens.Color.secondaryText))
+            .padding(.horizontal, 10).frame(minHeight: 44)
+            .background(waitingTarget == true ? Cosmos.thoughtStroke : Color.clear, in: Capsule())
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).disabled(batchSelection != nil)
+        .accessibilityIdentifier("project-waiting")
+        .accessibilityValue(waitingExpanded ? "已展开" : "已折叠")
+        .dropDestination(for: ProjectIdeaReorder.self) { items, _ in
+            transfer(items, waiting: true)
+        } isTargeted: { waitingTarget = $0 ? true : nil }
+    }
+
+    /// 跨区只变更当前条的分组，不按拖入顺序批量改写其他条。
+    private func transfer(_ items: [ProjectIdeaReorder], waiting: Bool) -> Bool {
+        waitingTarget = nil
+        guard batchSelection == nil, items.count == 1, let item = items.first, item.scope == reorderScope,
+              let idea = repository.activeIdeas(in: project.id).first(where: { $0.id == item.id }),
+              idea.isWaiting != waiting else { return false }
+        do {
+            let undo = try repository.setWaiting(idea, waiting: waiting)
+            if waiting { waitingExpanded = true }
+            onNotice(waiting ? "已移入等等" : "已移回念头") {
+                do {
+                    if try !repository.undoIdeaOrder(undo) { onNotice("项目已变化，无法撤销。", nil) }
+                } catch { onNotice("没能撤销，请再试一次。", nil) }
+            }
+            return true
+        } catch {
+            onNotice(error.localizedDescription, nil)
+            return false
+        }
     }
 
     /// 正文长按进入多选。保留右侧独立拖动区，拖动时才显示念头预览。
@@ -409,9 +477,16 @@ struct ProjectDetail: View {
                 })
                 .accessibilityElement(children: .ignore)
                 .accessibilityAddTraits(.isButton)
-                .accessibilityLabel("第\(number)条，\(idea.text)")
+                .accessibilityLabel(idea.isWaiting ? "等等，\(idea.text)" : "第\(number)条，\(idea.text)")
                 .accessibilityAction(.default) { edit() }
                 .accessibilityAction(named: "选择") { beginSelection(with: idea.id) }
+                .accessibilityActions {
+                    if idea.entryKind == .idea {
+                        Button(idea.isWaiting ? "移回念头" : "移入等等") {
+                            _ = transfer([ProjectIdeaReorder(id: idea.id, scope: reorderScope)], waiting: !idea.isWaiting)
+                        }
+                    }
+                }
                 .accessibilityActions {
                     Button("移到未分类") {
                         swipeReveal = nil
@@ -429,7 +504,7 @@ struct ProjectDetail: View {
                             .background(Cosmos.surface, in: RoundedRectangle(cornerRadius: 16))
                     }
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("拖动第\(number)条念头排序")
+                    .accessibilityLabel(idea.isWaiting ? "拖动等等中的念头" : "拖动第\(number)条念头排序")
                     .accessibilityIdentifier("project-reorder-handle")
                     .accessibilityAction(named: "上移") { moveIdea(idea.id, by: -1) }
                     .accessibilityAction(named: "下移") { moveIdea(idea.id, by: 1) }
@@ -438,7 +513,10 @@ struct ProjectDetail: View {
             .dropDestination(for: ProjectIdeaReorder.self) { items, _ in
                 guard items.count == 1, let item = items.first, item.scope == reorderScope else { return false }
                 reorderTarget = nil
-                let ids = repository.activeIdeas(in: project.id).map(\.id)
+                let rows = repository.activeIdeas(in: project.id)
+                guard let source = rows.first(where: { $0.id == item.id }) else { return false }
+                if source.isWaiting != idea.isWaiting { return transfer(items, waiting: idea.isWaiting) }
+                let ids = rows.map(\.id)
                 guard let target = ids.firstIndex(of: idea.id) else { return false }
                 return moveIdea(item.id, to: target, among: ids)
             } isTargeted: { targeted in
@@ -457,8 +535,10 @@ struct ProjectDetail: View {
     }
 
     private func moveIdea(_ id: UUID, by offset: Int) {
-        let ids = repository.activeIdeas(in: project.id).map(\.id)
-        guard let from = ids.firstIndex(of: id) else { return }
+        let rows = repository.activeIdeas(in: project.id)
+        let ids = rows.map(\.id)
+        guard let from = ids.firstIndex(of: id), rows.indices.contains(from + offset),
+              rows[from].isWaiting == rows[from + offset].isWaiting else { return }
         _ = moveIdea(id, to: from + offset, among: ids)
     }
 
@@ -489,14 +569,14 @@ struct ProjectDetail: View {
         let tints = appearance.palette.colors.tints
         let tint = tints[max(0, (Int(number) ?? 1) - 1) % tints.count]
         return HStack(spacing: 12) {
-            Text(number).font(.caption.monospacedDigit())
+            Text(idea.isWaiting ? "⋯" : number).font(.caption.monospacedDigit())
                 .foregroundStyle(Cosmos.ink)
                 .frame(minWidth: max(32, numberColumn), minHeight: 32)
                 .background(Cosmos.color(tint), in: Capsule())
             VStack(alignment: .leading, spacing: 3) {
                 Text(idea.listTitle).font(.system(size: ideaSize, weight: .medium))
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
-                    .foregroundStyle(Cosmos.ink)
+                    .foregroundStyle(idea.isWaiting ? Cosmos.color(ThemeTokens.Color.secondaryText) : Cosmos.ink)
                 Text(idea.createdAt.formatted(date: .abbreviated, time: .shortened))
                     .font(.caption).foregroundStyle(secondary)
             }

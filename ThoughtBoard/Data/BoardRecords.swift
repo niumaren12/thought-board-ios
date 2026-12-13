@@ -16,6 +16,9 @@ struct IdeaRecord: Identifiable, Equatable, Codable, Sendable {
     let createdAt: Date
     let updatedAt: Date
     let sortIndex: Int?
+    /// 只在同一项目内排除，移到其他项目后不会继承原项目的「等等」。
+    var waitingIn: UUID?
+    var isWaiting: Bool { entryKind == .idea && waitingIn != nil && waitingIn == projectID }
     var title: String?
     var mergedCount: Int?
     var kind: EntryKind?
@@ -65,6 +68,7 @@ final class StoredIdea {
     var createdAt: Date
     var updatedAt: Date
     var sortIndex: Int? = nil
+    var waitingIn: UUID?
     var title: String?
     var mergedCount: Int?
     var kindRaw: String?
@@ -96,6 +100,7 @@ final class StoredIdea {
 
     /// 同步更新和本地转换共用，原有排序、时间和正文由调用方维护。
     func applyDetails(_ record: IdeaRecord) {
+        waitingIn = record.waitingIn
         title = record.title
         mergedCount = record.mergedCount
         kindRaw = record.kind?.rawValue
@@ -119,6 +124,7 @@ final class StoredIdea {
             projectID: projectID, deletedAt: deletedAt,
             createdAt: createdAt, updatedAt: updatedAt, sortIndex: sortIndex
         )
+        value.waitingIn = waitingIn
         value.title = title
         value.mergedCount = mergedCount
         value.kind = kindRaw.flatMap(EntryKind.init(rawValue:))
