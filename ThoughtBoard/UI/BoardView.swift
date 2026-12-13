@@ -583,7 +583,7 @@ struct BoardView: View {
             let idea = try repository.createIdea(text: draft.text, source: draft.source, projectID: projectID, id: draft.id)
             if projectID == nil {
                 revealHomeSave(idea.id)
-                let count = repository.allActiveIdeas.prefix { Calendar.current.isDateInToday($0.createdAt) }.count
+                let count = repository.allActiveIdeas.prefix { Calendar.current.isDateInToday($0.createdAt) }.filter { $0.entryKind == .idea }.count
                 show(appearance.phrase(.savedIdea, savedCount: count, changed: true))
             }
             else { lastProjectSave = idea.id }

@@ -68,10 +68,10 @@ struct MemoPage: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text(memo.memoTitle).font(.headline).lineLimit(2)
                 Text(String(memo.text.prefix(160))).font(.subheadline).lineSpacing(3)
-                    .foregroundStyle(Cosmos.secondary).lineLimit(3)
+                    .foregroundStyle(Cosmos.color(ThemeTokens.Color.secondaryText)).lineLimit(3)
                 Spacer(minLength: 12)
                 Text(memo.updatedAt.formatted(date: .abbreviated, time: .omitted))
-                    .font(.caption).foregroundStyle(Cosmos.secondary)
+                    .font(.caption).foregroundStyle(Cosmos.color(ThemeTokens.Color.secondaryText))
             }
             .multilineTextAlignment(.leading).padding(15)
             .frame(maxWidth: .infinity, minHeight: 154, alignment: .topLeading)
@@ -326,6 +326,7 @@ struct MemoMergeSheet: View {
                 catch { failure = error.localizedDescription }
             }.accessibilityIdentifier("merge-confirm")
             Button("取消") { dismiss() }.frame(maxWidth: .infinity, minHeight: 44)
+                .accessibilityIdentifier("merge-cancel")
         }.padding(22).presentationDragIndicator(.visible).interactiveDismissDisabled(!title.isEmpty)
     }
 }

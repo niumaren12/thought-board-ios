@@ -55,6 +55,8 @@ struct OrganizeView: View {
     @State private var filter = OrganizationList.Filter.all
     @State private var selection: [UUID: IdeaRecord] = [:]
     @State private var pickingProject = false
+    @State private var scheduling: TodoRequest?
+    @State private var preview: MemoPreview?
     @State private var hint = ""
     @ScaledMetric private var heading: CGFloat = 30
 
@@ -93,6 +95,8 @@ struct OrganizeView: View {
                 let unchanged = visible.filter { selection[$0.id] == $0 }
                 if unchanged.count != selection.count {
                     pickingProject = false
+                    scheduling = nil
+                    preview = nil
                     selection.removeAll()
                     onNotice("列表已变化，请重新选择。", nil)
                 }
@@ -100,6 +104,21 @@ struct OrganizeView: View {
             .task(id: list.all.count) {
                 hint = list.all.isEmpty ? "没有待整理的念头" :
                     appearance.phrase(.organizingBacklog, unfiled: list.all.count, changed: true)
+            }
+        }
+        .sheet(item: $scheduling) { request in
+            TodoSheet(request: request, repository: repository, close: { scheduling = nil }) { change in
+                finish()
+                onNotice("已转为 \(change.after.count) 条待办。") {
+                    do { try repository.undoSchedule(change) }
+                    catch { onNotice("资料已变化或保存失败，未撤销这批待办。", nil) }
+                }
+            }
+        }
+        .sheet(item: $preview) { value in
+            MemoMergeSheet(repository: repository, preview: value) { change in
+                finish()
+                notifyMerge(repository: repository, undo: change, onNotice: onNotice)
             }
         }
         .sheet(isPresented: $pickingProject) {
@@ -112,7 +131,7 @@ struct OrganizeView: View {
     /// 圆环表示待整理在全部有效念头中的占比，空库不显示虚假的进度。
     private func overview(_ list: OrganizationList, now: Date) -> some View {
         let count = list.all.count
-        let fraction = CGFloat(count) / CGFloat(max(1, repository.allActiveIdeas.count))
+        let fraction = CGFloat(count) / CGFloat(max(1, repository.allActiveIdeas.lazy.filter { $0.entryKind == .idea }.count))
         return ScrollView {
             LazyVStack(spacing: 10) {
                 ZStack {
@@ -244,7 +263,34 @@ struct OrganizeView: View {
             .padding(.horizontal, 22).padding(.vertical, 8)
         }
         .id(filter)
-        HStack {
+        if selection.count >= 2 {
+            Text("合并后，原念头进回收站，可撤销")
+                .font(.caption).foregroundStyle(Cosmos.color(ThemeTokens.Color.secondaryText))
+                .padding(.horizontal, 12).frame(minHeight: 30)
+                .background(Cosmos.color(appearance.palette.colors.tints[0]), in: Capsule())
+                .padding(.bottom, 6)
+        }
+        HStack(spacing: 0) {
+            Button {
+                // 不能静默缩小选择范围，哪怕已有一条刚被同步改动。
+                let chosen = list[filter].filter { selection[$0.id] == $0 }
+                guard !chosen.isEmpty, chosen.count == selection.count else {
+                    onNotice("列表已变化，请重新选择。", nil)
+                    return
+                }
+                scheduling = TodoRequest(chosen)
+            } label: {
+                tool("转待办", icon: "checkmark")
+            }
+            .accessibilityIdentifier("organize-todos")
+            Button {
+                do { preview = try MemoPreview(Array(selection.values)) }
+                catch { onNotice(error.localizedDescription, nil) }
+            } label: {
+                tool("合并备忘录", icon: "doc.text")
+            }
+            .disabled(selection.count < 2)
+            .accessibilityIdentifier("organize-merge")
             Button { pickingProject = true } label: {
                 tool("归入项目", icon: "folder")
             }
@@ -274,6 +320,8 @@ struct OrganizeView: View {
 
     private func finish() {
         pickingProject = false
+        scheduling = nil
+        preview = nil
         selection.removeAll()
         filter = .all
         selecting = false
@@ -286,7 +334,7 @@ struct OrganizeView: View {
         let message: String
         switch action {
         case .move:
-            message = appearance.phrase(.organizingDone, unfiled: repository.activeIdeas(in: nil).count, changed: true)
+            message = appearance.phrase(.organizingDone, unfiled: repository.activeIdeas(in: nil).filter { $0.entryKind == .idea }.count, changed: true)
         case .trash:
             // 删除不使用调侃语气。省略清空条件，只使用温和的整理完成提示。
             message = "已移入回收站。" + appearance.phrase(.organizingDone, changed: true)

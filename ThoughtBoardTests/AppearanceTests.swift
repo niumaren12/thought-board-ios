@@ -70,11 +70,17 @@ final class AppearanceTests: XCTestCase {
             let encoded = Double(channel & 0xFF) / 255
             return encoded <= 0.04045 ? encoded / 12.92 : pow((encoded + 0.055) / 1.055, 2.4)
         }
+        func luminance(_ color: UInt32) -> Double {
+            0.2126 * linearChannel(color >> 16)
+                + 0.7152 * linearChannel(color >> 8) + 0.0722 * linearChannel(color)
+        }
         for palette in ThemePalette.allCases {
-            let accent = palette.colors.accent
-            let luminance = 0.2126 * linearChannel(accent >> 16)
-                + 0.7152 * linearChannel(accent >> 8) + 0.0722 * linearChannel(accent)
-            XCTAssertGreaterThanOrEqual(1.05 / (luminance + 0.05), 4.5, palette.title)
+            XCTAssertGreaterThanOrEqual(1.05 / (luminance(palette.colors.accent) + 0.05), 4.5, palette.title)
+            // 备忘录摘要、日期和合并提示使用同一组彩底小字。
+            let ink = luminance(ThemeTokens.Color.secondaryText)
+            for tint in palette.colors.tints + [0xE3EEFD] {
+                XCTAssertGreaterThanOrEqual((luminance(tint) + 0.05) / (ink + 0.05), 4.5, palette.title)
+            }
         }
     }
 

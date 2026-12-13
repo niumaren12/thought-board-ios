@@ -1,6 +1,70 @@
 import XCTest
 
 final class ThoughtBoardUITests: XCTestCase {
+    /// 两种新增批量操作都要对当前筛选生效，取消不清空原选择。
+    func testOrganizeBatchScheduleAndUndo() {
+        continueAfterFailure = false
+        let app = launchList(sample: "organize")
+        let tab = app.buttons["tab-organize"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 8))
+        tab.tap()
+        let count = app.descendants(matching: .any)["organize-count"].firstMatch
+        XCTAssertTrue(count.wait(for: \.label, toEqual: "8 条待整理", timeout: 6))
+        app.buttons["organize-batch"].tap()
+        app.buttons["今天 · 2"].tap()
+        app.buttons["organize-all"].tap()
+        XCTAssertEqual(app.staticTexts["organize-selected"].label, "已选 2 条")
+        capture("P5-多选", in: app)
+        app.buttons["organize-todos"].tap()
+        XCTAssertTrue(app.staticTexts["转为待办 · 2 条"].waitForExistence(timeout: 6))
+        app.buttons["上午"].tap()
+        capture("P5-批量转待办", in: app)
+        app.buttons["todo-save"].tap()
+        XCTAssertTrue(count.wait(for: \.label, toEqual: "6 条待整理", timeout: 6))
+        app.buttons["撤销"].tap()
+        XCTAssertTrue(count.wait(for: \.label, toEqual: "8 条待整理", timeout: 6))
+        app.buttons["tab-todos"].tap()
+        XCTAssertTrue(app.staticTexts["上午 · 0"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["todo-row"].exists)
+    }
+
+    func testOrganizeBatchPreviewCancelAndUndoMerge() {
+        continueAfterFailure = false
+        let app = launchList(sample: "organize")
+        let tab = app.buttons["tab-organize"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 8))
+        tab.tap()
+        let count = app.descendants(matching: .any)["organize-count"].firstMatch
+        XCTAssertTrue(count.wait(for: \.label, toEqual: "8 条待整理", timeout: 6))
+        app.buttons["organize-batch"].tap()
+        app.buttons["放了很久 · 3"].tap()
+        app.buttons.matching(identifier: "organize-row").firstMatch.tap()
+        let merge = app.buttons["organize-merge"]
+        XCTAssertFalse(merge.isEnabled)
+        app.buttons["organize-all"].tap()
+        merge.tap()
+        let body = app.staticTexts["merge-preview"]
+        XCTAssertTrue(body.waitForExistence(timeout: 6))
+        XCTAssertEqual(body.label, "试试早起半小时\n周五和老陈约咖啡\n把旧手机里的照片备份")
+        app.buttons["merge-cancel"].tap()
+        XCTAssertTrue(merge.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        XCTAssertEqual(app.staticTexts["organize-selected"].label, "已选 3 条")
+        merge.tap()
+        let title = app.textFields["merge-title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 6))
+        title.tap()
+        title.typeText("Plans")
+        capture("P5-合并预览", in: app)
+        app.buttons["merge-confirm"].tap()
+        XCTAssertTrue(count.wait(for: \.label, toEqual: "5 条待整理", timeout: 6))
+        app.buttons["撤销"].tap()
+        XCTAssertTrue(count.wait(for: \.label, toEqual: "8 条待整理", timeout: 6))
+        app.buttons["tab-memos"].tap()
+        XCTAssertTrue(app.staticTexts["还没有备忘录"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["memo-card"].exists)
+    }
+
+
     /// 标题和正文独立保存。用户从搜索结果回到编辑器后可继续写，再从待办查看副本。
     func testMemoEditSearchAndTaskKeepsOriginal() {
         continueAfterFailure = false
