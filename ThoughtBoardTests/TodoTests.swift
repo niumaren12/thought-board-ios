@@ -1,0 +1,199 @@
+import XCTest
+import SwiftData
+@testable import ThoughtBoard
+
+@MainActor
+final class TodoTests: XCTestCase {
+    private func board() throws -> BoardRepository {
+        try BoardRepository(container: BoardRepository.makeContainer(inMemory: true))
+    }
+    private let date = Date(timeIntervalSince1970: 1800000000)
+    private var plan: TodoPlan { TodoPlan(day: date, slot: .morning, reminder: date) }
+
+    /// 把实际旧版生成的 SQLite 副本升级两次，和升级前的冻结快照逐字段比较。
+    func testUpgradeFromLegacyDatabaseAndRetry() throws {
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("docs/fixtures/Sample.store")
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let store = dir.appendingPathComponent("Board.store")
+        try FileManager.default.copyItem(at: fixture, to: store)
+        let old = try JSONDecoder().decode(BoardSyncRequest.self, from: Data(contentsOf: fixture.appendingPathExtension("expected")))
+        XCTAssertEqual(old.version, 1)
+        let backup = try BoardExportSnapshot.read(Data(contentsOf: fixture.appendingPathExtension("export")))
+        XCTAssertEqual(backup.schemaVersion, 2)
+        XCTAssertEqual(BoardSyncSnapshot(ideas: backup.ideas, projects: backup.projects), old.phone)
+        XCTAssertEqual(Set(old.phone.ideas.map(\.sortIndex)), [nil, -7, -1, 0, 2, 17])
+        XCTAssertEqual(old.phone.ideas.count, 7)
+        XCTAssertEqual(old.phone.projects.count, 2)
+        let mac = try board()
+        for pass in 0...1 {
+            let phone = try BoardRepository(container: BoardRepository.makeContainer(storeURL: store))
+            XCTAssertEqual(phone.syncSnapshot, old.phone)
+            XCTAssertTrue(phone.ideas.allSatisfy { $0.entryKind == .idea && !$0.completed && $0.reminderAt == nil })
+            let request = try phone.preparePhoneSync()
+            XCTAssertEqual(request.version, SyncHello.current)
+            XCTAssertEqual(request.id, old.id)
+            XCTAssertEqual(request.phone, old.phone)
+            let receipt = try mac.acceptPhoneSync(request)
+            if pass == 1 {
+                try phone.applyPhoneSync(receipt, for: request)
+                XCTAssertNil(try phone.syncJournal(host: false).pending)
+            }
+        }
+        XCTAssertEqual(mac.syncSnapshot, old.phone)
+    }
+
+    /// v1 客户端不会握手。旧 Mac 关闭连接时不能发正文或消费重试标识。
+    func testRefusesLegacyPeersBeforeApplyingData() throws {
+        let phone = try board()
+        let mac = try board()
+        try phone.schedule([], plan: plan, newText: "私有待办")
+        let request = try phone.preparePhoneSync()
+        var old = request
+        old.version = 1
+        XCTAssertThrowsError(try SyncHello.verify(JSONEncoder().encode(old)))
+        XCTAssertThrowsError(try mac.acceptPhoneSync(old))
+        XCTAssertTrue(mac.syncSnapshot.isEmpty)
+        XCTAssertNil(try mac.syncJournal(host: true).receipt)
+        let greeting = try JSONEncoder().encode(SyncHello())
+        XCTAssertNoThrow(try SyncHello.verify(greeting))
+        XCTAssertThrowsError(try JSONDecoder().decode(BoardSyncRequest.self, from: greeting))
+        XCTAssertThrowsError(try SyncHello.verify(nil))
+        var receipt = BoardSyncReply(id: request.id, board: mac.syncSnapshot, conflicts: [])
+        receipt.version = nil
+        XCTAssertThrowsError(try phone.applyPhoneSync(receipt, for: request))
+        XCTAssertEqual(try phone.preparePhoneSync(), request)
+        XCTAssertEqual(phone.todos.count, 1)
+    }
+
+    func testConversionPreservesIdentityOrderSearchAndUndo() throws {
+        let repo = try board()
+        let p = try repo.createProject(name: "项目", colorToken: "sage")
+        let a = try repo.createIdea(text: "项目问答", source: .speech, projectID: p.id)
+        let change = try repo.schedule([a], plan: plan)
+        let item = try XCTUnwrap(repo.todos.first)
+        XCTAssertEqual(item.id, a.id)
+        XCTAssertEqual(item.sortIndex, a.sortIndex)
+        XCTAssertEqual(item.projectID, a.projectID)
+        XCTAssertEqual(item.originalText, a.text)
+        XCTAssertEqual(repo.searchIdeas("问答"), [item])
+        let export = try BoardExportSnapshot.read(repo.exportData(driftEnabled: false))
+        XCTAssertEqual(export.ideas.first?.timeSlot, .morning)
+        XCTAssertEqual(export.ideas.first?.reminderAt, date)
+        XCTAssertThrowsError(try repo.softDeleteIdeas([a.id], in: p.id, ordinaryOnly: true))
+        try repo.undoSchedule(change)
+        XCTAssertEqual(repo.ideas, [a])
+        XCTAssertThrowsError(try repo.undoSchedule(change))
+        try repo.schedule([a], plan: plan)
+        try repo.deleteProject(XCTUnwrap(repo.deletionRequest(for: p.id)))
+        XCTAssertTrue(repo.todos.isEmpty)
+        try repo.restoreProject(p.id)
+        XCTAssertEqual(repo.todos.map(\.id), [a.id])
+    }
+
+    func testMergeIndependentTaskChangesAndMacText() throws {
+        let phone = try board(), mac = try board()
+        try phone.schedule([], plan: plan, newText: "原文")
+        func sync() throws {
+            let request = try phone.preparePhoneSync()
+            try phone.applyPhoneSync(mac.acceptPhoneSync(request), for: request)
+            XCTAssertTrue(try mac.syncJournal(host: true).conflicts.isEmpty)
+        }
+        try sync()
+        let original = try XCTUnwrap(mac.todos.first)
+        try mac.toggleDone(original)
+        try mac.updateIdea(original.id, text: "Mac 续写", projectID: nil)
+        var next = plan
+        next.slot = .evening
+        try phone.schedule(phone.todos, plan: next)
+        try sync()
+        XCTAssertEqual(phone.todos, mac.todos)
+        XCTAssertTrue(try XCTUnwrap(phone.todos.first).completed)
+        XCTAssertEqual(phone.todos.first?.text, "Mac 续写")
+        XCTAssertEqual(phone.todos.first?.timeSlot, .evening)
+        next.slot = .morning
+        try phone.schedule(phone.todos, plan: next, now: date)
+        next.slot = .afternoon
+        try mac.schedule(mac.todos, plan: next, now: date.addingTimeInterval(2))
+        try sync()
+        XCTAssertEqual(phone.todos.first?.timeSlot, .afternoon)
+    }
+
+    func testFailedConversionAndUndoLeaveEntireSnapshotIntact() throws {
+        var refuse = false
+        let repo = try BoardRepository(container: BoardRepository.makeContainer(inMemory: true)) { context in
+            if refuse { throw BoardRepositoryError.saveFailed }
+            try context.save()
+        }
+        let a = try repo.createIdea(text: "保留原文", source: .typed, projectID: nil)
+        let before = repo.syncSnapshot
+        refuse = true
+        XCTAssertThrowsError(try repo.schedule([a], plan: plan))
+        try repo.reload()
+        XCTAssertEqual(repo.syncSnapshot, before)
+        refuse = false
+        let action = try repo.schedule([a], plan: plan)
+        let converted = repo.syncSnapshot
+        refuse = true
+        XCTAssertThrowsError(try repo.undoSchedule(action))
+        try repo.reload()
+        XCTAssertEqual(repo.syncSnapshot, converted)
+        refuse = false
+        try repo.toggleDone(XCTUnwrap(repo.todos.first))
+        XCTAssertThrowsError(try repo.undoSchedule(action))
+        XCTAssertTrue(try XCTUnwrap(repo.todos.first).completed)
+    }
+
+    func testRemindersOnlyForFutureActiveItemsAndNoStartupPrompt() async throws {
+        let repo = try board()
+        let center = FakeReminders()
+        let now = date.addingTimeInterval(-100)
+        func refresh() async throws { try await TodoReminders.refresh(repo.todos, center: center, now: now) }
+        XCTAssertEqual(DaySlot.allCases.map(\.reminderHour), [nil, 9, 14, 19])
+        try repo.schedule([], plan: plan, newText: "提醒")
+        let original = try XCTUnwrap(repo.todos.first)
+        try await refresh()
+        try await refresh()
+        XCTAssertEqual(center.writes, 1)
+        XCTAssertEqual(center.records, [original.id: date])
+        var changed = plan
+        changed.reminder = date.addingTimeInterval(60)
+        try repo.schedule([original], plan: changed)
+        try await refresh()
+        XCTAssertEqual(center.records[original.id], changed.reminder)
+        try repo.toggleDone(XCTUnwrap(repo.todos.first))
+        try await refresh()
+        XCTAssertTrue(center.records.isEmpty)
+        try repo.toggleDone(XCTUnwrap(repo.todos.first))
+        try await refresh()
+        XCTAssertEqual(center.records.count, 1)
+        try repo.softDeleteIdea(original.id)
+        try await refresh()
+        XCTAssertTrue(center.records.isEmpty)
+        try repo.restoreIdea(original.id)
+        try await TodoReminders.refresh(repo.todos, center: center, now: date.addingTimeInterval(90))
+        XCTAssertTrue(center.records.isEmpty)
+        center.enabled = false
+        do { try await refresh(); XCTFail("未报告权限失败") }
+        catch { XCTAssertEqual(error as? BoardRepositoryError, .notificationsOff) }
+        XCTAssertEqual(center.prompts, 0)
+        XCTAssertEqual(repo.todos.count, 1)
+    }
+}
+
+@MainActor
+private final class FakeReminders: TodoReminderCenter {
+    var records: [UUID: Date] = [:]
+    var enabled = true
+    var writes = 0
+    var prompts = 0
+    func allowed(request: Bool) async throws -> Bool {
+        if request { prompts += 1 }
+        return enabled
+    }
+    func pending() async -> [UUID: Date] { records }
+    func schedule(id: UUID, at time: Date) async throws { writes += 1; records[id] = time }
+    func cancel(_ ids: Set<UUID>) { for id in ids { records[id] = nil } }
+}

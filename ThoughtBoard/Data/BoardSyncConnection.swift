@@ -145,7 +145,9 @@ final class BoardSyncSession {
     @ObservationIgnored private var loaded = false
     @ObservationIgnored private var listener: NWListener?
     @ObservationIgnored private var incoming: [UUID: NWConnection] = [:]
+    @ObservationIgnored private var awaitingVersion = false
     @ObservationIgnored private var outgoing: NWConnection?
+    private static let checkMac = "未能确认 Mac 版本，请检查连接或更新 Mac 版小念头。本机修改已保留。"
     @ObservationIgnored private var timeout: Task<Void, Never>?
 
     init(repository: BoardRepository, host: Bool, persistsPairing: Bool = true) {
@@ -287,7 +289,7 @@ final class BoardSyncSession {
                 case .ready:
                     guard BoardSyncTransport.authenticated(connection) else { self.closeIncoming(id); return }
                     connection.receiveMessage { [weak self] data, _, _, _ in
-                        Task { @MainActor in self?.receivePhone(data, id: id) }
+                        Task { @MainActor in self?.receiveHello(data, id: id) }
                     }
                 case .failed, .cancelled: self.closeIncoming(id)
                 default: break
@@ -298,6 +300,21 @@ final class BoardSyncSession {
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(10))
             self?.closeIncoming(id)
+        }
+    }
+
+    /// 老手机直接发送 v1 请求时只检查握手，不解码用户资料，也不写回执。
+    private func receiveHello(_ data: Data?, id: UUID) {
+        guard let connection = incoming[id], let data else { closeIncoming(id); return }
+        do {
+            try SyncHello.verify(data)
+            try BoardSyncTransport.send(SyncHello(), on: connection) { _ in }
+            connection.receiveMessage { [weak self] data, _, _, _ in
+                Task { @MainActor in self?.receivePhone(data, id: id) }
+            }
+        } catch {
+            state = "请更新 iPhone 版小念头后再同步。"
+            closeIncoming(id)
         }
     }
 
@@ -330,14 +347,12 @@ final class BoardSyncSession {
                 finishPhone(connection, state: "无法验证这台 Mac")
                 return
             }
+            awaitingVersion = true
             do {
-                try BoardSyncTransport.send(request, on: connection) { [weak self, weak connection] error in
-                    guard error != nil, let connection else { return }
-                    Task { @MainActor in self?.finishPhone(connection, state: "等待连接 Mac") }
-                }
+                try BoardSyncTransport.send(SyncHello(), on: connection) { _ in }
                 connection.receiveMessage { [weak self, weak connection] data, _, _, _ in
                     guard let connection else { return }
-                    Task { @MainActor in self?.receiveMac(data, connection: connection, request: request) }
+                    Task { @MainActor in self?.verifyHost(data, connection: connection, request: request) }
                 }
             } catch { finishPhone(connection, state: error.localizedDescription) }
         case .failed, .cancelled: finishPhone(connection, state: "等待连接 Mac")
@@ -345,11 +360,33 @@ final class BoardSyncSession {
         }
     }
 
+    private func verifyHost(_ data: Data?, connection: NWConnection, request: BoardSyncRequest) {
+        guard outgoing === connection else { return }
+        do {
+            try SyncHello.verify(data)
+            awaitingVersion = false
+        } catch {
+            finishPhone(connection, state: Self.checkMac)
+            return
+        }
+        do {
+            try BoardSyncTransport.send(request, on: connection) { [weak self, weak connection] error in
+                guard error != nil, let connection else { return }
+                Task { @MainActor in self?.finishPhone(connection, state: "等待连接 Mac") }
+            }
+            connection.receiveMessage { [weak self, weak connection] data, _, _, _ in
+                guard let connection else { return }
+                Task { @MainActor in self?.receiveMac(data, connection: connection, request: request) }
+            }
+        } catch { finishPhone(connection, state: error.localizedDescription) }
+    }
+
     private func receiveMac(_ data: Data?, connection: NWConnection, request: BoardSyncRequest) {
         guard outgoing === connection else { return }
         guard let data else { finishPhone(connection, state: "等待连接 Mac"); return }
         do {
             let reply = try JSONDecoder().decode(BoardSyncReply.self, from: data)
+            guard reply.version == SyncHello.current else { throw BoardSyncError.wrongVersion }
             guard reply.id == request.id else { throw BoardSyncError.invalidSnapshot }
             if reply.requiresEmptyLibrary {
                 finishPhone(connection, state: "两边已有资料，尚未合并")
@@ -367,6 +404,7 @@ final class BoardSyncSession {
         timeout?.cancel()
         timeout = nil
         connection.cancel()
-        self.state = state
+        self.state = awaitingVersion ? Self.checkMac : state
+        awaitingVersion = false
     }
 }

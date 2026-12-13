@@ -1,6 +1,42 @@
 import XCTest
 
 final class ThoughtBoardUITests: XCTestCase {
+    /// 实际从首页打开编辑器，转换后切到待办并完成，重开后仍保留在折叠组。
+    func testTodoFromIdeaCompletesAndReopens() {
+        continueAfterFailure = false
+        let app = launchList(sample: "home-notes")
+        let card = app.buttons.matching(identifier: "home-idea-card").firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 8))
+        card.tap()
+        let convert = app.buttons["idea-to-todo"]
+        XCTAssertTrue(convert.waitForExistence(timeout: 6))
+        convert.tap()
+        let save = app.buttons["todo-save"]
+        XCTAssertTrue(save.waitForExistence(timeout: 6))
+        capture("P3-转为待办", in: app)
+        save.tap()
+        let tab = app.buttons["tab-todos"]
+        XCTAssertTrue(tab.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        tab.tap()
+        let check = app.buttons["todo-toggle"]
+        XCTAssertTrue(check.waitForExistence(timeout: 6))
+        capture("P3-今天", in: app)
+        check.tap()
+        XCTAssertTrue(check.waitForNonExistence(timeout: 5))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(tab.waitForExistence(timeout: 8))
+        tab.tap()
+        let group = app.descendants(matching: .any)["todo-done"].firstMatch
+        XCTAssertTrue(group.waitForExistence(timeout: 5))
+        if !group.isHittable { app.swipeUp() }
+        group.tap()
+        app.swipeUp()
+        XCTAssertTrue(check.waitForExistence(timeout: 5))
+        XCTAssertEqual(check.label, "取消完成")
+    }
+
+
     /// 长按旧念头进入多选，切换范围后只操作当前组，批量归类和删除均能整批撤销。
     func testOrganizeFiltersMoveDeleteAndUndo() {
         continueAfterFailure = false
@@ -2269,11 +2305,18 @@ final class ThoughtBoardUITests: XCTestCase {
             let swatch = app.buttons[color]
             XCTAssertTrue(swatch.waitForExistence(timeout: 5))
             let strip = app.scrollViews["project-colors"]
-            for _ in 0..<5 {
-                if swatch.isHittable && strip.frame.contains(CGPoint(x: swatch.frame.midX, y: swatch.frame.midY)) { break }
-                strip.swipeLeft()
+            // 色板每次打开都会打乱。按目标所在方向拖动半屏，松手前停稳，避免惯性跳过中间的颜色。
+            for _ in 0..<8 {
+                let target = swatch.frame
+                let viewport = strip.frame
+                if viewport.contains(CGPoint(x: target.midX, y: target.midY)) && swatch.isHittable { break }
+                let from: CGFloat = target.isEmpty || target.midX > viewport.midX ? 0.75 : 0.25
+                let start = strip.coordinate(withNormalizedOffset: CGVector(dx: from, dy: 0.5))
+                let end = strip.coordinate(withNormalizedOffset: CGVector(dx: 1 - from, dy: 0.5))
+                start.press(forDuration: 0.01, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.32)
             }
-            XCTAssertTrue(swatch.isHittable)
+            XCTAssertTrue(strip.frame.contains(CGPoint(x: swatch.frame.midX, y: swatch.frame.midY)), color)
+            XCTAssertTrue(swatch.isHittable, color)
             swatch.tap()
             capture("04-预览-" + color, in: app)
             app.buttons["save-project"].tap()

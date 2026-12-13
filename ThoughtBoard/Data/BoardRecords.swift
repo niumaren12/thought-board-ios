@@ -16,6 +16,17 @@ struct IdeaRecord: Identifiable, Equatable, Codable, Sendable {
     let createdAt: Date
     let updatedAt: Date
     let sortIndex: Int?
+    var kind: EntryKind?
+    var isDone: Bool?
+    var doneAt: Date?
+    var plannedDate: String?
+    var timeSlot: DaySlot?
+    var reminderAt: Date?
+    var kindChangedAt: Date?
+    var doneChangedAt: Date?
+    var dayChangedAt: Date?
+    var slotChangedAt: Date?
+    var reminderChangedAt: Date?
 
     init(id: UUID, text: String, originalText: String?, source: IdeaSource, projectID: UUID?,
          deletedAt: Date?, createdAt: Date, updatedAt: Date, sortIndex: Int? = nil) {
@@ -52,6 +63,18 @@ final class StoredIdea {
     var createdAt: Date
     var updatedAt: Date
     var sortIndex: Int? = nil
+    var kindRaw: String?
+    var isDone: Bool?
+    var doneAt: Date?
+    var plannedDate: String?
+    var timeSlotRaw: String?
+    var reminderAt: Date?
+    var kindChangedAt: Date?
+    var doneChangedAt: Date?
+    var dayChangedAt: Date?
+    var slotChangedAt: Date?
+    var reminderChangedAt: Date?
+
 
     /// 借用同一份快照创建记录或迁移旧库，保留原标识和时间。
     init(_ record: IdeaRecord) {
@@ -64,16 +87,44 @@ final class StoredIdea {
         createdAt = record.createdAt
         updatedAt = record.updatedAt
         sortIndex = record.sortIndex
+        applyDetails(record)
+    }
+
+    /// 同步更新和本地转换共用，原有排序、时间和正文由调用方维护。
+    func applyDetails(_ record: IdeaRecord) {
+        kindRaw = record.kind?.rawValue
+        isDone = record.isDone
+        doneAt = record.doneAt
+        plannedDate = record.plannedDate
+        timeSlotRaw = record.timeSlot?.rawValue
+        reminderAt = record.reminderAt
+        kindChangedAt = record.kindChangedAt
+        doneChangedAt = record.doneChangedAt
+        dayChangedAt = record.dayChangedAt
+        slotChangedAt = record.slotChangedAt
+        reminderChangedAt = record.reminderChangedAt
     }
 
     /// 视图和布局计算只接收不可变值，不持有跨上下文的 SwiftData 对象。
     var record: IdeaRecord {
-        IdeaRecord(
+        var value = IdeaRecord(
             id: id, text: text, originalText: originalText,
             source: IdeaSource(rawValue: sourceRaw) ?? .typed,
             projectID: projectID, deletedAt: deletedAt,
             createdAt: createdAt, updatedAt: updatedAt, sortIndex: sortIndex
         )
+        value.kind = kindRaw.flatMap(EntryKind.init(rawValue:))
+        value.isDone = isDone
+        value.doneAt = doneAt
+        value.plannedDate = plannedDate
+        value.timeSlot = timeSlotRaw.flatMap(DaySlot.init(rawValue:))
+        value.reminderAt = reminderAt
+        value.kindChangedAt = kindChangedAt
+        value.doneChangedAt = doneChangedAt
+        value.dayChangedAt = dayChangedAt
+        value.slotChangedAt = slotChangedAt
+        value.reminderChangedAt = reminderChangedAt
+        return value
     }
 }
 

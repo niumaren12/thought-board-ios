@@ -1,14 +1,17 @@
 import SwiftUI
 
-/// 只显示已开放的两个入口。选中状态同时用颜色和辅助功能表达。
+enum BoardPage { case ideas, todos, organize }
+
+/// 页面切换只更新选中状态，语音快记仍由首页统一处理。
 struct BoardTabs: View {
-    let organizing: Bool
-    let switchPage: () -> Void
+    let page: BoardPage
+    let switchPage: (BoardPage) -> Void
 
     var body: some View {
         HStack(spacing: 6) {
-            tab("念头", icon: "bubble.left", active: !organizing, id: "tab-ideas")
-            tab("整理", icon: "square.grid.2x2", active: organizing, id: "tab-organize")
+            tab("念头", icon: "bubble.left", target: .ideas, id: "tab-ideas")
+            tab("待办", icon: "checkmark", target: .todos, id: "tab-todos")
+            tab("整理", icon: "square.grid.2x2", target: .organize, id: "tab-organize")
         }
         .padding(.vertical, 6).padding(.horizontal, 9)
         .background(.white, in: Capsule())
@@ -17,9 +20,10 @@ struct BoardTabs: View {
         .padding(.top, 6)
     }
 
-    private func tab(_ name: String, icon: String, active: Bool, id: String) -> some View {
-        Button {
-            if !active { switchPage() }
+    private func tab(_ name: String, icon: String, target: BoardPage, id: String) -> some View {
+        let active = page == target
+        return Button {
+            if !active { switchPage(target) }
         } label: {
             VStack(spacing: 2) {
                 Image(systemName: icon).font(.system(size: ThemeTokens.Layout.bottomBarIconSize))
@@ -43,7 +47,7 @@ struct OrganizeView: View {
     let notice: Notice?
     let onNotice: (String, (() -> Void)?) -> Void
     let openMenu: () -> Void
-    let returnHome: () -> Void
+    let switchPage: (BoardPage) -> Void
 
     @Environment(BoardAppearance.self) private var appearance
     @State private var selecting = false
@@ -77,7 +81,7 @@ struct OrganizeView: View {
                     batch(list)
                 } else {
                     overview(list, now: now)
-                    BoardTabs(organizing: true, switchPage: returnHome)
+                    BoardTabs(page: .organize, switchPage: switchPage)
                 }
             }
             .padding(.top, 6)

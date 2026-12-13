@@ -250,7 +250,19 @@ struct MacBoardView: View {
                                 }
                             }
                             ForEach(showsDeleted ? deleted : active) { idea in
-                                ideaRow(idea).id(idea.id)
+                                HStack {
+                                    if idea.entryKind == .todo && idea.deletedAt == nil {
+                                        Button {
+                                            perform { try repository.toggleDone(idea) }
+                                        } label: {
+                                            Image(systemName: idea.completed ? "checkmark.circle.fill" : "circle")
+                                                .frame(width: 44, height: 44)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityLabel(idea.completed ? "取消完成" : "标为完成")
+                                    }
+                                    ideaRow(idea)
+                                }.id(idea.id)
                             }
                         }
                         .padding(8)
@@ -292,7 +304,7 @@ struct MacBoardView: View {
     }
 
     private func ideaRow(_ idea: IdeaRecord) -> some View {
-        let lines = idea.text.split(separator: "\n", maxSplits: 1)
+        let lines = idea.listTitle.split(separator: "\n", maxSplits: 1)
         return Button { selected = idea.id } label: {
             VStack(alignment: .leading, spacing: 5) {
                 Text(lines.first.map(String.init) ?? idea.text).font(.headline).lineLimit(1)

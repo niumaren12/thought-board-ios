@@ -118,7 +118,7 @@ struct ProjectDetail: View {
             // 多选时保留操作栏高度，避免列表在切换时跳行。
             if !dockHasContent, capture?.draft.text.isEmpty == true {
                 if batchSelection == nil {
-                    projectActionsBar(active: active)
+                    projectActionsBar(active: active.filter { $0.entryKind == .idea })
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { actionsBarHeight = $0 }
                 } else {
                     Color.clear.frame(height: actionsBarHeight).allowsHitTesting(false)
@@ -173,7 +173,7 @@ struct ProjectDetail: View {
         ), presenting: pendingDeletion) { request in
             Button(request.allIdeas ? "全部删除" : "删除", role: .destructive) {
                 apply {
-                    try repository.softDeleteIdeas(request.ids, in: project.id)
+                    try repository.softDeleteIdeas(request.ids, in: project.id, ordinaryOnly: request.allIdeas)
                     cancelSelection()
                 }
             }
@@ -497,7 +497,7 @@ struct ProjectDetail: View {
                 .frame(minWidth: max(32, numberColumn), minHeight: 32)
                 .background(Cosmos.color(tint), in: Capsule())
             VStack(alignment: .leading, spacing: 3) {
-                Text(idea.text).font(.system(size: ideaSize, weight: .medium))
+                Text(idea.listTitle).font(.system(size: ideaSize, weight: .medium))
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
                     .foregroundStyle(Cosmos.ink)
                 Text(idea.createdAt.formatted(date: .abbreviated, time: .shortened))

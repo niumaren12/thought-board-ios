@@ -14,7 +14,7 @@ struct OrganizationList {
     let old: [IdeaRecord]
 
     init(ideas: [IdeaRecord], now: Date, calendar: Calendar = .current) {
-        all = ideas.filter { $0.projectID == nil && $0.deletedAt == nil }
+        all = ideas.filter { $0.entryKind == .idea && $0.projectID == nil && $0.deletedAt == nil }
         today = all.filter { calendar.isDate($0.createdAt, inSameDayAs: now) }
         old = all.filter { now.timeIntervalSince($0.createdAt) > Self.oldAge }
     }

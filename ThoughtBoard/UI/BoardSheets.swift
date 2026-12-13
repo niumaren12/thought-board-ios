@@ -4,6 +4,7 @@ import UIKit
 struct IdeaEditSheet: View {
     let idea: IdeaRecord
     let projects: [ProjectRecord]
+    let schedule: () -> Void
     var onSave: (String, UUID?) throws -> Void
     var onClose: () -> Void
 
@@ -21,10 +22,11 @@ struct IdeaEditSheet: View {
     @ScaledMetric(relativeTo: .body) private var projectRowHeight: CGFloat = 44
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(idea: IdeaRecord, projects: [ProjectRecord], onSave: @escaping (String, UUID?) throws -> Void,
+    init(idea: IdeaRecord, projects: [ProjectRecord], schedule: @escaping () -> Void, onSave: @escaping (String, UUID?) throws -> Void,
          onClose: @escaping () -> Void) {
         self.idea = idea
         self.projects = projects
+        self.schedule = schedule
         self.onSave = onSave
         self.onClose = onClose
         _capture = State(initialValue: VoiceCaptureState(projectID: idea.projectID, service: makeSpeechCaptureService(),
@@ -44,6 +46,11 @@ struct IdeaEditSheet: View {
                         .onTapGesture { editor.view?.resignFirstResponder() }
                         .accessibilityIdentifier("idea-editor-title")
                     Spacer()
+                    Button(idea.entryKind == .todo ? "改期" : "转为待办", action: schedule)
+                        .font(.footnote).frame(minWidth: 44, minHeight: 44)
+                        .disabled(dirty || capture.isCapturing)
+                        .accessibilityHint("有改动时请先保存正文")
+                        .accessibilityIdentifier("idea-to-todo")
                     SavePill(title: "完成", disabled: blank || capture.isCapturing, action: save)
                 }
                 Text(idea.createdAt.formatted(date: .abbreviated, time: .omitted) + " · " +

@@ -75,13 +75,13 @@ struct IdeaSearchView: View {
                                           uniquingKeysWith: { first, _ in first })
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
-                    Text("念头 · \(matches.count)").font(.footnote.bold()).foregroundStyle(Cosmos.ink)
+                    Text(matches.allSatisfy { $0.entryKind == .idea } ? "念头 · \(matches.count)" : "结果 · \(matches.count)").font(.footnote.bold()).foregroundStyle(Cosmos.ink)
                         .padding(.horizontal, 12).frame(minHeight: 30)
                         .background(Cosmos.color(appearance.palette.colors.tints[0]), in: Capsule())
                         .accessibilityIdentifier("search-count")
                     ForEach(Array(matches.enumerated()), id: \.element.id) { index, idea in
                         let project = idea.projectID.flatMap { projectNames[$0] } ?? "未归类"
-                        result(idea, index: index, project: project)
+                        result(idea, index: index, project: idea.entryKind == .todo ? "待办 · " + project : project)
                     }
                 }
                 .padding(.bottom, 12)

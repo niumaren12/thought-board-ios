@@ -1,0 +1,89 @@
+{
+  "exportedAt" : "2026-12-13T12:14:39.221Z",
+  "ideas" : [
+    {
+      "createdAt" : "2023-11-14T22:13:20.000Z",
+      "deletedAt" : "2023-11-14T22:13:20.000Z",
+      "id" : "0951AB9B-D4DE-4C75-9D7E-F2EF9B586AAD",
+      "projectID" : "29E4F86C-2096-42A1-B6A0-6580D712204E",
+      "sortIndex" : 2,
+      "source" : "typed",
+      "text" : "示例 3",
+      "updatedAt" : "2023-11-14T22:13:23.000Z"
+    },
+    {
+      "createdAt" : "2023-11-14T22:13:20.000Z",
+      "deletedAt" : "2023-11-14T22:13:20.000Z",
+      "id" : "1DE826C1-17BB-4E9D-B3FE-6E927CBFF499",
+      "source" : "typed",
+      "text" : "示例 5",
+      "updatedAt" : "2023-11-14T22:13:25.000Z"
+    },
+    {
+      "createdAt" : "2023-11-14T22:13:20.000Z",
+      "id" : "57E15355-F8DA-4052-B5B6-44A21B6D4CC6",
+      "sortIndex" : -1,
+      "source" : "typed",
+      "text" : "示例 6",
+      "updatedAt" : "2023-11-14T22:13:26.000Z"
+    },
+    {
+      "createdAt" : "2023-11-14T22:13:20.000Z",
+      "id" : "7CE99569-7DAB-41C7-B7B0-C206CF6C2AB3",
+      "projectID" : "12C4AE48-E8BF-4978-A06E-F16A0501B9A3",
+      "sortIndex" : 17,
+      "source" : "typed",
+      "text" : "示例 4",
+      "updatedAt" : "2023-11-14T22:13:24.000Z"
+    },
+    {
+      "createdAt" : "2023-11-14T22:13:20.000Z",
+      "id" : "A23D16D3-5C5B-4EA4-BCF5-CA5989B20810",
+      "projectID" : "29E4F86C-2096-42A1-B6A0-6580D712204E",
+      "sortIndex" : 0,
+      "source" : "typed",
+      "text" : "示例 2",
+      "updatedAt" : "2023-11-14T22:13:22.000Z"
+    },
+    {
+      "createdAt" : "2023-11-14T22:13:20.000Z",
+      "id" : "B1D3DA76-1E6C-4F6F-B6E7-4F9A5E040DFC",
+      "originalText" : "原始转写",
+      "projectID" : "29E4F86C-2096-42A1-B6A0-6580D712204E",
+      "source" : "speech",
+      "text" : "示例 0",
+      "updatedAt" : "2023-11-14T22:13:20.000Z"
+    },
+    {
+      "createdAt" : "2023-11-14T22:13:20.000Z",
+      "id" : "D519ED53-1663-4918-A7C7-4D0B5A44B8E0",
+      "projectID" : "29E4F86C-2096-42A1-B6A0-6580D712204E",
+      "sortIndex" : -7,
+      "source" : "typed",
+      "text" : "示例 1",
+      "updatedAt" : "2023-11-14T22:13:21.000Z"
+    }
+  ],
+  "projects" : [
+    {
+      "colorToken" : "sage",
+      "createdAt" : "2023-11-14T22:13:20.000Z",
+      "id" : "29E4F86C-2096-42A1-B6A0-6580D712204E",
+      "name" : "迁移示例",
+      "pinnedAt" : "2023-11-14T22:13:20.000Z",
+      "updatedAt" : "2023-11-14T22:13:20.000Z"
+    },
+    {
+      "colorToken" : "slate",
+      "createdAt" : "2023-11-14T22:13:20.000Z",
+      "deletedAt" : "2023-11-14T22:13:20.000Z",
+      "id" : "12C4AE48-E8BF-4978-A06E-F16A0501B9A3",
+      "name" : "已删除项目",
+      "updatedAt" : "2023-11-14T22:13:20.000Z"
+    }
+  ],
+  "schemaVersion" : 2,
+  "settings" : {
+    "driftEnabled" : true
+  }
+}

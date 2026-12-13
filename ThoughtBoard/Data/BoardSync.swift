@@ -17,7 +17,7 @@ struct BoardSyncSnapshot: Codable, Equatable, Sendable {
     func validate() throws {
         let projectIDs = Set(projects.map(\.id))
         guard projectIDs.count == projects.count, Set(ideas.map(\.id)).count == ideas.count,
-              ideas.allSatisfy({ idea in idea.projectID.map(projectIDs.contains) ?? true }) else {
+              ideas.allSatisfy({ idea in (idea.projectID.map(projectIDs.contains) ?? true) && (idea.entryKind != .todo || TodoPlan.date(idea.plannedDate) != nil) }) else {
             throw BoardSyncError.invalidSnapshot
         }
     }
@@ -79,15 +79,29 @@ struct BoardSyncConflict: Identifiable, Codable, Equatable, Sendable {
     enum Resolution { case keepCurrent, useIncoming, keepBoth }
 }
 
-struct BoardSyncRequest: Codable, Equatable, Sendable {
+/// 首帧不含任何用户资料。先校验能力，再传请求和快照。
+struct SyncHello: Codable {
+    static let current = 2
     let version: Int
+    let hello: Bool
+
+    init() { version = Self.current; hello = true }
+
+    static func verify(_ data: Data?) throws {
+        guard let data, let offer = try? JSONDecoder().decode(Self.self, from: data),
+              offer.hello, offer.version == current else { throw BoardSyncError.wrongVersion }
+    }
+}
+
+struct BoardSyncRequest: Codable, Equatable, Sendable {
+    var version: Int
     let id: UUID
     let phoneID: UUID
     let base: BoardSyncSnapshot?
     let phone: BoardSyncSnapshot
 
     init(phoneID: UUID, base: BoardSyncSnapshot?, phone: BoardSyncSnapshot) {
-        version = 1
+        version = SyncHello.current
         id = UUID()
         self.phoneID = phoneID
         self.base = base
@@ -96,6 +110,8 @@ struct BoardSyncRequest: Codable, Equatable, Sendable {
 }
 
 struct BoardSyncReply: Codable, Sendable {
+    // v1 留在磁盘的回执没有版本号。网络收包时必须显式验证。
+    var version: Int? = SyncHello.current
     let id: UUID
     let board: BoardSyncSnapshot
     let conflicts: [BoardSyncConflict]
@@ -181,10 +197,15 @@ enum BoardSyncMerge {
         let project = field(base.projectID, incoming.projectID, current.projectID, conflict: &conflict)
         let order = field(base.sortIndex, incoming.sortIndex, current.sortIndex, conflict: &conflict)
         let deletion = [current.deletedAt, incoming.deletedAt].compactMap { $0 }.max()
-        let merged = IdeaRecord(id: current.id, text: text, originalText: current.originalText, source: current.source,
+        var merged = IdeaRecord(id: current.id, text: text, originalText: current.originalText, source: current.source,
                                 projectID: project, deletedAt: deletion, createdAt: current.createdAt,
                                 updatedAt: max(current.updatedAt, incoming.updatedAt), sortIndex: order)
-        if conflict { conflicts.append(BoardSyncConflict(.idea(current: merged, incoming: incoming))) }
+        merged.mergeDetails(base: base, incoming: incoming, current: current)
+        if conflict {
+            var alternative = incoming
+            alternative.copyDetails(from: merged)
+            conflicts.append(BoardSyncConflict(.idea(current: merged, incoming: alternative)))
+        }
         return merged
     }
 

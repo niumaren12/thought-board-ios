@@ -25,7 +25,7 @@ struct BoardView: View {
     @State private var restoreHomeKeyboardAfterSearch = false
     @State private var greetingHeight: CGFloat = 0
     @State private var unassignedOnly = false
-    @State private var organizing = false
+    @State private var page: BoardPage = .ideas
     @State private var appearance = BoardAppearance()
     @ScaledMetric(relativeTo: .title) private var tabSize: CGFloat = 28
     @ScaledMetric private var groupSize: CGFloat = 13
@@ -82,7 +82,7 @@ struct BoardView: View {
                 let knownIDs = Set(repository.ideas.map(\.id))
                 try repository.reload()
                 // 文字快捷指令写入同一份库，回前台时露出新出现的首页首条。
-                if let newest = repository.activeIdeas(in: nil).first, !knownIDs.contains(newest.id) {
+                if let newest = repository.activeIdeas(in: nil).first(where: { $0.entryKind == .idea }), !knownIDs.contains(newest.id) {
                     revealHomeSave(newest.id)
                 }
             } catch {
@@ -132,6 +132,16 @@ struct BoardView: View {
                 try? await Task.sleep(for: .seconds(max(1, end.timeIntervalSinceNow)))
             }
         }
+        .task(id: "\(scenePhase == .active)-\(repository.contentRevision)") {
+            guard scenePhase == .active, ProcessInfo.processInfo.environment["THOUGHT_BOARD_UI_TEST_STORE"] == nil else { return }
+            do {
+                try await TodoReminders.refresh(repository.todos, center: PhoneReminderCenter())
+            } catch is CancellationError {
+                return
+            } catch {
+                show("提醒未能安排，请检查通知权限。待办已保留。")
+            }
+        }
         .task(id: notice?.id) {
             guard let id = notice?.id else { return }
             try? await Task.sleep(for: .seconds(5))
@@ -142,9 +152,13 @@ struct BoardView: View {
 
     private var home: some View {
         Group {
-            if organizing {
+            if page == .organize {
                 OrganizeView(repository: repository, notice: notice, onNotice: show,
-                             openMenu: openMenu, returnHome: { organizing = false })
+                             openMenu: openMenu, switchPage: { page = $0 })
+            } else if page == .todos {
+                TodoPage(repository: repository, notice: notice, openMenu: openMenu,
+                         switchPage: { page = $0 }, schedule: { route = .schedule($0) },
+                         edit: openIdea, remove: softDelete, onNotice: show)
             } else {
                 writingHome
             }
@@ -210,11 +224,11 @@ struct BoardView: View {
                         QuietNotice(text: notice.text, actionLabel: notice.actionLabel, action: notice.action)
                     }
                     if !keyboardVisible && !homeDockExpanded {
-                        BoardTabs(organizing: false) {
+                        BoardTabs(page: .ideas) { target in
                             homeCardMenu = nil
                             homeReveal = nil
                             homeInputFocused = false
-                            organizing = true
+                            page = target
                         }
                         .padding(.bottom, 8)
                         .disabled(homeCapture?.isCapturing == true)
@@ -244,7 +258,7 @@ struct BoardView: View {
 
     /// 「全部」复用快照的创建时间顺序，排除已移入回收站的项目。
     private var homeList: some View {
-        let ideas = unassignedOnly ? repository.activeIdeas(in: nil) : repository.allActiveIdeas
+        let ideas = (unassignedOnly ? repository.activeIdeas(in: nil) : repository.allActiveIdeas).filter { $0.entryKind == .idea }
         // 按连续日期区段展示，保留未归类的历史手动顺序。
         let today = Calendar.current.dateInterval(of: .day, for: appearance.date)
         let groups = HomeIdeaSection.group(ideas, today: today)
@@ -469,10 +483,14 @@ struct BoardView: View {
             .accessibilityIdentifier("home-idea-card")
             .accessibilityAction(named: idea.projectID == nil ? "显示归类" : "显示编辑") { homeReveal = .init(rowID: idea.id, direction: .right) }
             .accessibilityAction(named: "显示删除") { homeReveal = .init(rowID: idea.id, direction: .left) }
+            .accessibilityAction(named: "转为待办") { route = .schedule(TodoRequest([idea])) }
             if idea.projectID == nil {
+                // 未归类行的长按专供拖动。点开编辑页也可直接转待办。
                 card.draggable(HomeIdeaDrag(id: idea.id, scope: homeDragScope))
             } else {
-                card
+                card.contextMenu {
+                    Button("转为待办", systemImage: "checkmark.circle") { route = .schedule(TodoRequest([idea])) }
+                }
             }
         }
     }
@@ -522,7 +540,7 @@ struct BoardView: View {
         homeCardMenu = nil
         homeReveal = nil
         restoreHomeKeyboardAfterSearch = false
-        organizing = false
+        page = .ideas
         path.removeAll()
         restoreVoice(in: nil)
         guard let homeCapture else { return }
@@ -610,6 +628,14 @@ struct BoardView: View {
     @ViewBuilder
     private func sheet(_ value: BoardRoute) -> some View {
         switch value {
+        case .schedule(let request):
+            TodoSheet(request: request, repository: repository, close: { route = nil }) { result in
+                route = nil
+                show("已保存待办") {
+                    do { try repository.undoSchedule(result) }
+                    catch { show(error.localizedDescription) }
+                }
+            }
         case .classify(let id):
             IdeaProjectPicker(projects: repository.projects, onClose: { route = nil }) { project in
                 try repository.classifyUnassignedIdea(id, into: project.id)
@@ -617,7 +643,9 @@ struct BoardView: View {
             }
         case .idea(let id):
             if let idea = editingIdea, idea.id == id {
-                IdeaEditSheet(idea: idea, projects: repository.projects) { text, projectID in
+                IdeaEditSheet(idea: idea, projects: repository.projects, schedule: {
+                    route = .schedule(TodoRequest([idea]))
+                }) { text, projectID in
                     try repository.saveEditedIdea(idea, text: text, projectID: projectID, host: false)
                     sync?.refreshStatus()
                     if sync?.conflicts.isEmpty == false {
@@ -739,9 +767,11 @@ private enum BoardDestination: Hashable {
 }
 
 private enum BoardRoute: Identifiable {
+    case schedule(TodoRequest)
     case classify(UUID), idea(UUID), project(UUID?), about, sync
     var id: String {
         switch self {
+        case .schedule(let request): "schedule-\(request.id)"
         case .classify(let id): "classify-\(id)"
         case .idea(let id): "idea-\(id)"
         case .project(let id): "project-\(id?.uuidString ?? "new")"

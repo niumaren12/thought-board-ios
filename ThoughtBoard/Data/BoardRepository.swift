@@ -3,6 +3,7 @@ import Observation
 import SwiftData
 
 enum BoardRepositoryError: LocalizedError, Equatable {
+    case notificationsOff
     case blankIdea
     case blankProject
     case missingIdea
@@ -17,6 +18,7 @@ enum BoardRepositoryError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
+        case .notificationsOff: "没有通知权限，待办仍保留。请在系统设置中允许通知。"
         case .blankIdea: "写一点内容再保存。"
         case .blankProject: "给项目取个名字再保存。"
         case .missingIdea: "这个念头已经找不到了。"
@@ -414,7 +416,7 @@ final class BoardRepository {
 
     /// 按未归类列表的显示顺序置顶。先验证整批和起始编号，再在同一次保存中修改。
     func organize(_ selection: [IdeaRecord], action: OrganizationAction) throws -> OrganizationUndo {
-        guard !selection.isEmpty, selection.allSatisfy({ $0.projectID == nil && $0.deletedAt == nil }) else {
+        guard !selection.isEmpty, selection.allSatisfy({ $0.entryKind == .idea && $0.projectID == nil && $0.deletedAt == nil }) else {
             throw BoardRepositoryError.invalidIdeaState
         }
         let before = selection.sorted(by: Self.displayIdeaOrder)
@@ -485,12 +487,13 @@ final class BoardRepository {
     }
 
     /// 只提交全部仍属本项目的有效念头，发现过期标识时保留整批。
-    func softDeleteIdeas(_ ids: Set<UUID>, in projectID: UUID?) throws {
+    func softDeleteIdeas(_ ids: Set<UUID>, in projectID: UUID?, ordinaryOnly: Bool = false) throws {
         guard !ids.isEmpty else { return }
         let project = try projectID.map(requireProject)
         let items = try ids.map { id in
             let idea = try requireIdea(id)
-            guard idea.projectID == projectID, idea.deletedAt == nil else {
+            guard idea.projectID == projectID, idea.deletedAt == nil,
+                  !ordinaryOnly || idea.record.entryKind == .idea else {
                 throw BoardRepositoryError.invalidIdeaState
             }
             return idea
@@ -741,9 +744,10 @@ extension BoardRepository {
             try updateIdea(original.id, text: text, projectID: projectID)
             return
         }
-        let incoming = IdeaRecord(id: original.id, text: text, originalText: original.originalText,
+        var incoming = IdeaRecord(id: original.id, text: text, originalText: original.originalText,
                                   source: original.source, projectID: projectID, deletedAt: nil,
                                   createdAt: original.createdAt, updatedAt: Date(), sortIndex: original.sortIndex)
+        incoming.copyDetails(from: original)
         var journal = try syncJournal(host: host)
         journal.conflicts.append(BoardSyncConflict(.idea(current: current, incoming: incoming)))
         try saveSync(journal, host: host)
@@ -758,7 +762,11 @@ extension BoardRepository {
     /// 在发包前冻结本次内容。程序重开或没有收到回复时，重发同一个标识。
     func preparePhoneSync() throws -> BoardSyncRequest {
         var journal = try syncJournal(host: false)
-        if let pending = journal.pending { return pending }
+        if var pending = journal.pending {
+            guard (1...SyncHello.current).contains(pending.version) else { throw BoardSyncError.wrongVersion }
+            pending.version = SyncHello.current
+            return pending
+        }
         let request = BoardSyncRequest(phoneID: journal.installationID, base: journal.base, phone: syncSnapshot)
         if journal.base != request.phone {
             journal.pending = request
@@ -769,11 +777,15 @@ extension BoardRepository {
 
     /// Mac 在一个事务里保存合并结果和回执。只有首次连接才使用空库规则。
     func acceptPhoneSync(_ request: BoardSyncRequest) throws -> BoardSyncReply {
-        guard request.version == 1 else { throw BoardSyncError.wrongVersion }
+        guard request.version == SyncHello.current else { throw BoardSyncError.wrongVersion }
         try request.phone.validate()
         var journal = try syncJournal(host: true)
         if let phoneID = journal.pairedPhoneID, phoneID != request.phoneID { throw BoardSyncError.invalidPairing }
-        if let receipt = journal.receipt, receipt.id == request.id { return receipt }
+        if var receipt = journal.receipt, receipt.id == request.id {
+            guard (1...SyncHello.current).contains(receipt.version ?? 1) else { throw BoardSyncError.wrongVersion }
+            receipt.version = SyncHello.current
+            return receipt
+        }
         let current = syncSnapshot
         let result: BoardSyncSnapshot
         if let base = request.base {
@@ -800,6 +812,9 @@ extension BoardRepository {
 
     /// 回复到达时保留发送期间新增的本机修改，并把上次同步游标与资料一起提交。
     func applyPhoneSync(_ reply: BoardSyncReply, for request: BoardSyncRequest) throws {
+        guard request.version == SyncHello.current, reply.version == SyncHello.current else {
+            throw BoardSyncError.wrongVersion
+        }
         guard reply.id == request.id, !reply.requiresEmptyLibrary else { throw BoardSyncError.invalidSnapshot }
         var journal = try syncJournal(host: false)
         guard journal.pending == nil || journal.pending?.id == request.id else { throw BoardSyncError.invalidSnapshot }
@@ -846,10 +861,12 @@ extension BoardRepository {
                     project.map(nextSortIndex)
                 }
                 if choice == .useIncoming { ideas.removeAll { $0.id == incoming.id } }
-                ideas.append(IdeaRecord(id: newID, text: incoming.text, originalText: incoming.originalText,
+                var copy = IdeaRecord(id: newID, text: incoming.text, originalText: incoming.originalText,
                                         source: incoming.source, projectID: project, deletedAt: nil,
                                         createdAt: choice == .keepBoth ? Date() : incoming.createdAt, updatedAt: Date(),
-                                        sortIndex: sortIndex))
+                                        sortIndex: sortIndex)
+                copy.copyDetails(from: incoming)
+                ideas.append(copy)
             case .project(let current, let incoming):
                 guard choice == .useIncoming, let incoming,
                       projects.first(where: { $0.id == incoming.id }) == current else {
@@ -907,6 +924,7 @@ extension BoardRepository {
                         row.createdAt = idea.createdAt
                         row.updatedAt = idea.updatedAt
                         row.sortIndex = idea.sortIndex
+                        row.applyDetails(idea)
                     } else {
                         context.insert(StoredIdea(idea))
                     }
@@ -916,6 +934,75 @@ extension BoardRepository {
             }
             if let row { row.payload = payload }
             else { context.insert(StoredBoardSync(id: host ? "host" : "phone", payload: payload)) }
+        }
+    }
+}
+
+extension BoardRepository {
+    var todos: [IdeaRecord] { visibleIdeas.filter { $0.entryKind == .todo } }
+
+    /// 空选择仅在用户明确新建且填写正文时允许。批量转换只提交一次。
+    @discardableResult
+    func schedule(_ originals: [IdeaRecord], plan: TodoPlan, newText: String? = nil,
+                  projectID: UUID? = nil, now: Date = Date()) throws -> TodoUndo {
+        guard originals.allSatisfy({ $0.deletedAt == nil && $0.entryKind != .memo }),
+              originals.isEmpty == (newText != nil) else { throw BoardRepositoryError.invalidIdeaState }
+        var rows = try matchingIdeas(originals)
+        if let newText {
+            try validate(text: newText)
+            if let projectID { _ = try requireProject(projectID) }
+            rows = [StoredIdea(IdeaRecord(id: UUID(), text: newText, originalText: nil, source: .typed,
+                projectID: projectID, deletedAt: nil, createdAt: now, updatedAt: now,
+                sortIndex: try firstSortIndex(in: projectID)))]
+        }
+        for row in rows {
+            if let id = row.projectID { _ = try requireProject(id) }
+        }
+        let date = TodoPlan.key(plan.day)
+        try commit {
+            for row in rows {
+                if originals.isEmpty { context.insert(row) }
+                if row.kindRaw != EntryKind.todo.rawValue {
+                    row.kindRaw = EntryKind.todo.rawValue
+                    row.kindChangedAt = now
+                }
+                if date != row.plannedDate { row.plannedDate = date; row.dayChangedAt = now }
+                if plan.slot.rawValue != row.timeSlotRaw {
+                    row.timeSlotRaw = plan.slot.rawValue
+                    row.slotChangedAt = now
+                }
+                if plan.reminder != row.reminderAt {
+                    row.reminderAt = plan.reminder
+                    row.reminderChangedAt = now
+                }
+                row.updatedAt = now
+            }
+        }
+        return TodoUndo(before: originals, after: rows.map(\.record), inserted: originals.isEmpty)
+    }
+
+    /// 撤销只针对本次修改，不能覆盖同步后收到的编辑。
+    func undoSchedule(_ change: TodoUndo) throws {
+        let rows = try matchingIdeas(change.after)
+        try commit {
+            if change.inserted { rows.forEach { context.delete($0) } }
+            for (row, old) in zip(rows, change.before) {
+                row.applyDetails(old)
+                row.updatedAt = old.updatedAt
+            }
+        }
+    }
+
+    /// 完成和取消完成同时更新状态、完成时间及其独立的同步时间。
+    func toggleDone(_ original: IdeaRecord, now: Date = Date()) throws {
+        guard original.entryKind == .todo, original.deletedAt == nil,
+              let row = try matchingIdeas([original]).first else { throw BoardRepositoryError.invalidIdeaState }
+        if let id = row.projectID { _ = try requireProject(id) }
+        try commit {
+            row.isDone = !original.completed
+            row.doneAt = original.completed ? nil : now
+            row.doneChangedAt = now
+            row.updatedAt = now
         }
     }
 }
