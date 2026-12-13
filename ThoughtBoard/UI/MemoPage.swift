@@ -17,7 +17,7 @@ struct MemoPage: View {
             HStack {
                 Text("备忘录").font(.system(size: 30, weight: .bold))
                 Spacer()
-                RoundControl(icon: "magnifyingglass", label: "搜索备忘录", size: 44, action: search)
+                RoundControl(icon: "magnifyingglass", label: "搜索", size: 44, action: search)
                     .accessibilityIdentifier("memo-search")
                 RoundControl(icon: "plus", label: "新建备忘录", size: 44) { create(projectID) }
                     .accessibilityIdentifier("memo-new")

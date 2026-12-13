@@ -39,6 +39,7 @@ struct TodoPage: View {
     @Environment(BoardAppearance.self) private var appearance
     @State private var day = Date.now
     @State private var picking = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var managing = false
     @State private var completedExpanded = false
     @State private var olderExpanded = false
@@ -106,46 +107,42 @@ struct TodoPage: View {
                     .font(.subheadline).frame(minHeight: 44)
             }
             .accessibilityLabel("选择待办日期")
+            .accessibilityIdentifier("todo-month")
             .sheet(isPresented: $picking) {
-                VStack {
-                    DatePicker("日期", selection: $day, displayedComponents: .date)
-                        .datePickerStyle(.graphical).environment(\.locale, Locale(identifier: "zh_CN"))
-                    Button("完成") { picking = false }.frame(minHeight: 44)
-                }.padding().presentationDetents([.medium, .large])
+                TodoMonth(repository: repository, today: appearance.date, selection: $day)
+                    .presentationDetents([.height(512), .large])
+                    .presentationDragIndicator(.visible)
             }
         }
     }
 
+    /// 按本地日期移动整周，保持星期几不变，不按固定秒数计算。
+    private func turnWeek(_ step: Int) {
+        guard let next = TodoPlan.calendar.date(byAdding: .day, value: 7 * step, to: day) else { return }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { day = next }
+    }
+
     private var week: some View {
         let cal = TodoPlan.calendar
-        let start = cal.date(byAdding: .day, value: 1 - cal.component(.weekday, from: day), to: day) ?? day
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 0) {
-                ForEach(0..<7, id: \.self) { index in
-                    let date = cal.date(byAdding: .day, value: index, to: start) ?? day
-                    let selected = cal.isDate(day, inSameDayAs: date)
-                    Button { day = date } label: {
-                        VStack {
-                            Text(["周日","周一","周二","周三","周四","周五","周六"][index]).font(.caption)
-                            Text(String(cal.component(.day, from: date))).font(.headline)
-                        }
-                        .frame(minWidth: 44, minHeight: 58)
-                        .containerRelativeFrame(.horizontal, count: 7, spacing: 0)
-                        .background(selected ? DaySlot.anytime.tint : .clear, in: RoundedRectangle(cornerRadius: 14))
-                    }
-                    .overlay(alignment: .bottom) {
-                        if cal.isDate(date, inSameDayAs: appearance.date) {
-                            Circle().fill(Cosmos.ink).frame(width: 5, height: 5).padding(.bottom, 2)
-                                .allowsHitTesting(false)
-                        }
-                    }
-                    .accessibilityLabel((cal.isDate(date, inSameDayAs: appearance.date) ? "今天，" : "") +
-                        date.formatted(.dateTime.month().day().weekday().locale(Locale(identifier: "zh_CN"))))
+        let first = 1 - cal.component(.weekday, from: day)
+        let dates = (0..<7).compactMap { cal.date(byAdding: .day, value: first + $0, to: day) }
+        let counts = repository.pendingTodoCounts(on: dates, today: appearance.date)
+        return HStack(spacing: 0) {
+            ForEach(Array(dates.enumerated()), id: \.offset) { index, date in
+                TodoDateButton(date: date, today: appearance.date, selection: day,
+                               count: counts[TodoPlan.key(date), default: 0], weekday: index) { day = date }
                     .accessibilityIdentifier("todo-week-\(index)")
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                }
             }
         }
+        .padding(.horizontal, -4)
+        .contentShape(Rectangle())
+        .simultaneousGesture(DragGesture(minimumDistance: 15).onEnded { value in
+            let delta = value.translation
+            guard abs(delta.width) > 44, abs(delta.width) > abs(delta.height) * 1.4 else { return }
+            turnWeek(delta.width < 0 ? 1 : -1)
+        })
+        .accessibilityAction(named: "上一周") { turnWeek(-1) }
+        .accessibilityAction(named: "下一周") { turnWeek(1) }
     }
 
     @ViewBuilder private func folded(_ title: String, _ entries: [IdeaRecord], expanded: Binding<Bool>) -> some View {
@@ -169,7 +166,8 @@ struct TodoPage: View {
                 .padding(.horizontal, 12).frame(minHeight: 30).background(slot.tint, in: Capsule())
             Spacer()
             Button { schedule(TodoRequest([], day: day, slot: slot)) } label: {
-                Image(systemName: "plus").font(.system(size: 17, weight: .medium))
+                Image(systemName: "plus").font(.system(size: 14, weight: .regular))
+                    .foregroundStyle(Cosmos.color(0x818894))
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -385,5 +383,106 @@ struct TodoSheet: View {
                                                newText: request.items.isEmpty ? text : nil, projectID: request.projectID)
             saved(undo)
         } catch { feedback = error.localizedDescription }
+    }
+}
+
+
+/// 周条与月历复用同一日期样式，数量只表示未完成，今天和选中状态分开标记。
+private struct TodoDateButton: View {
+    let date: Date
+    let today: Date
+    let selection: Date
+    let count: Int
+    var weekday: Int? = nil
+    let choose: () -> Void
+
+    var body: some View {
+        let cal = TodoPlan.calendar
+        let selected = cal.isDate(date, inSameDayAs: selection)
+        let current = cal.isDate(date, inSameDayAs: today)
+        Button(action: choose) {
+            VStack(spacing: 3) {
+                if let weekday {
+                    Text(current ? "今天" : ["周日", "周一", "周二", "周三", "周四", "周五", "周六"][weekday])
+                        .font(.caption).foregroundStyle(selected ? .white : Cosmos.secondary)
+                }
+                Text("\(cal.component(.day, from: date))")
+                    .font(.headline).underline(current && !selected)
+                    .foregroundStyle(selected ? .white : Cosmos.ink)
+                Text(count > 99 ? "99+" : "\(count)")
+                    .font(.caption2.weight(.semibold)).monospacedDigit()
+                    .foregroundStyle(selected ? .white : Cosmos.color(0x365779))
+                    .padding(.horizontal, 5).frame(minWidth: 19, minHeight: 17)
+                    .background(selected ? Cosmos.color(0x494953) : Cosmos.color(0xDEEBFC), in: Capsule())
+                    .opacity(count > 0 ? 1 : 0)
+            }
+            .lineLimit(1).minimumScaleFactor(0.7)
+            .frame(maxWidth: .infinity, minHeight: weekday == nil ? 54 : 77)
+            .background(selected ? Cosmos.ink : .clear, in: RoundedRectangle(cornerRadius: 15))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel((current ? "今天，" : "") + date.formatted(.dateTime.year().month().day().weekday().locale(Locale(identifier: "zh_CN"))))
+        .accessibilityValue("\(count) 项未完成")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// 翻月只改变可见月份，点日期才更新列表，关闭时保留原选中日期。
+private struct TodoMonth: View {
+    let repository: BoardRepository
+    let today: Date
+    @Binding var selection: Date
+    @Environment(\.dismiss) private var dismiss
+    @State private var offset = 0
+
+    var body: some View {
+        let cal = TodoPlan.calendar
+        let start = cal.dateInterval(of: .month, for: selection)?.start ?? selection
+        let first = cal.date(byAdding: .month, value: offset, to: start) ?? start
+        let days = cal.range(of: .day, in: .month, for: first) ?? 1..<2
+        let dates = days.compactMap { cal.date(byAdding: .day, value: $0 - 1, to: first) }
+        let counts = repository.pendingTodoCounts(on: dates, today: today)
+        VStack(spacing: 8) {
+            HStack {
+                Text(first.formatted(.dateTime.year().month().locale(Locale(identifier: "zh_CN"))))
+                    .font(.title3.bold()).accessibilityIdentifier("calendar-month")
+                Spacer()
+                control("chevron.left", "上一月") { offset -= 1 }
+                control("chevron.right", "下一月") { offset += 1 }
+                control("xmark", "关闭日历") { dismiss() }
+            }
+            ScrollView {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 7), spacing: 4) {
+                    ForEach(["日", "一", "二", "三", "四", "五", "六"], id: \.self) { label in
+                        Text(label).font(.caption).foregroundStyle(Cosmos.secondary)
+                    }
+                    ForEach(0..<(cal.component(.weekday, from: first) - 1), id: \.self) { _ in
+                        Color.clear.frame(height: 1)
+                    }
+                    ForEach(dates, id: \.self) { date in
+                        let key = TodoPlan.key(date)
+                        TodoDateButton(date: date, today: today, selection: selection,
+                                       count: counts[key, default: 0]) {
+                            selection = date
+                            dismiss()
+                        }
+                        .accessibilityIdentifier("calendar-day-\(key)")
+                    }
+                }
+            }
+            Divider()
+            HStack {
+                Text("数字表示当天未完成的待办数").font(.footnote).foregroundStyle(Cosmos.secondary)
+                Spacer()
+                Button("回到今天") { selection = today; dismiss() }.frame(minHeight: 44)
+            }
+        }
+        .padding(.horizontal, 20).padding(.top, 18).foregroundStyle(Cosmos.ink)
+    }
+
+    private func control(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: icon).frame(width: 44, height: 44).contentShape(Rectangle()) }
+            .accessibilityLabel(label)
     }
 }

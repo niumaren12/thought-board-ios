@@ -123,6 +123,23 @@ extension BoardRepository {
         return all.filter { $0.fixed?.enabled == true } + all.filter { $0.fixed?.enabled == false }
     }
 
+    /// 普通待办按日期一次计数。仅对循环规则展开可见的几天，跳过历史、已完成和停用的日期。
+    func pendingTodoCounts(on dates: [Date], today: Date) -> [String: Int] {
+        let start = TodoPlan.key(today)
+        let visible = Dictionary(dates.map { (TodoPlan.key($0), $0) }, uniquingKeysWith: { first, _ in first })
+        var counts = [String: Int]()
+        for item in todos where !item.completed {
+            if item.fixed == nil {
+                if let key = item.plannedDate, visible[key] != nil { counts[key, default: 0] += 1 }
+            } else {
+                for (key, date) in visible where key >= start && item.scheduled(on: date) && !item.marked(on: date) {
+                    counts[key, default: 0] += 1
+                }
+            }
+        }
+        return counts
+    }
+
     /// 已完成的日期可独立回看。暂停、编辑和软删除都不抹掉这些历史。
     func todos(on date: Date, today: Date) -> [IdeaRecord] {
         let key = TodoPlan.key(date)

@@ -96,6 +96,53 @@ final class VoiceCaptureTests: XCTestCase {
         XCTAssertEqual(try file.load()?.text, capture.draft.text)
     }
 
+    /// 在同一段识别里，短暂的同音错词和多报的叠字会随补全一起被系统更正。
+    func testGrowingRevisionsAfterShortPausePreserveOnlyLatestDraft() async throws {
+        let (capture, speech, file) = try fixture()
+        capture.open()
+        capture.updateText("原草稿。")
+        capture.press(.began)
+        await waitUntil { capture.phase == .recording }
+        speech.emit(.transcript(.init(text: "待办上面有一周的的时")))
+        speech.emit(.speechPause)
+        let final = "待办上面有一周的时间显示。"
+        speech.emit(.transcript(.init(text: final)))
+        speech.emit(.transcript(.init(text: final)))
+        capture.press(.ended)
+        speech.emit(.finished)
+        XCTAssertEqual(capture.draft.text, "原草稿。" + final)
+        XCTAssertEqual(try file.load()?.text, capture.draft.text)
+    }
+
+    func testHomophoneCorrectionCanRecoverShortLeadingWordsButNotSeparateSpeech() {
+        let old = "就像在守约一样左右"
+        let new = "刚才就像在首页一样左右翻页"
+        for timed in [false, true] {
+            var speech = SpeechTranscript()
+            speech.update(.init(text: old, utteranceStart: timed ? 0.3 : nil, utteranceDuration: timed ? 2 : nil))
+            speech.notePause()
+            speech.update(.init(text: new, utteranceStart: timed ? 0 : nil, utteranceDuration: timed ? 3 : nil))
+            XCTAssertEqual(speech.text, new)
+        }
+        var separate = SpeechTranscript()
+        separate.update(.init(text: old, utteranceStart: 0, utteranceDuration: 2))
+        separate.notePause()
+        separate.update(.init(text: new, utteranceStart: 3, utteranceDuration: 3))
+        XCTAssertEqual(separate.text, old + new)
+    }
+
+    func testParallelSentencesAndIntentionalRepetitionSurvivePause() {
+        for (a, b) in [("这周三去上海开会。", "这周四去上海开会再回家。"),
+                       ("今天先去书店", "今天先去公园跑步"),
+                       ("上午先去看看", "下午先去看看情况")] {
+            var text = SpeechTranscript()
+            text.update(.init(text: a))
+            text.notePause()
+            text.update(.init(text: b))
+            XCTAssertEqual(text.text, a + b)
+        }
+    }
+
     func testOverlappingCorrectionAndNewUtteranceRemainDistinct() {
         var text = SpeechTranscript()
         text.update(.init(text: "今天会议以后以后整理记录", utteranceStart: 0, utteranceDuration: 3))

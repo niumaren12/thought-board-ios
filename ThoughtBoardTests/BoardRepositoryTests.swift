@@ -168,6 +168,18 @@ final class BoardRepositoryTests: XCTestCase {
 
     /// 删除和恢复项目只改变搜索范围，不恢复已删除的念头。
     @MainActor
+    func testProjectSearchFindsOnlyLiveNamesAndDoesNotExpandContents() throws {
+        let store = try BoardRepository(container: BoardRepository.makeContainer(inMemory: true))
+        let p = try store.createProject(name: "书房Ｃafé", colorToken: "sand")
+        _ = try store.createIdea(text: "台灯", source: .typed, projectID: p.id)
+        XCTAssertEqual(store.searchProjects(" 书房cafe ").map(\.id), [p.id])
+        XCTAssertTrue(store.searchProjects(" ").isEmpty)
+        XCTAssertTrue(store.searchIdeas("书房").isEmpty)
+        try store.deleteProject(XCTUnwrap(store.deletionRequest(for: p.id)))
+        XCTAssertTrue(store.searchProjects("书房").isEmpty)
+    }
+
+    @MainActor
     func testSearchIdeasExcludesTrashedIdeasAndProjects() throws {
         let store = try BoardRepository(container: BoardRepository.makeContainer(inMemory: true))
         let project = try store.createProject(name: "项目", colorToken: "sand")

@@ -76,7 +76,7 @@ struct ThoughtBoardApp: App {
             }
             if let sample = ProcessInfo.processInfo.environment["THOUGHT_BOARD_UI_TEST_SAMPLE"],
                ["1", "locked-review", "single-note", "long-project", "project-list", "editor-layout",
-                "home-notes", "home-long", "home-many-projects", "organize"].contains(sample), testStoreURL != nil,
+                "home-notes", "home-long", "home-many-projects", "organize", "calendar"].contains(sample), testStoreURL != nil,
                opened.ideas.isEmpty, opened.projects.isEmpty {
                 try loadScreenshotSample(into: opened, sample: sample)
                 if sample == "organize" {
@@ -115,6 +115,14 @@ struct ThoughtBoardApp: App {
     #if DEBUG && targetEnvironment(simulator)
     /// 视觉验收使用独立的示例数据，冷启动时读取上一次写入的同一批记录。
     private func loadScreenshotSample(into store: BoardRepository, sample: String) throws {
+        // 用模拟器当天生成日期样本，跨周、跨月运行也不会依赖键盘或系统提醒权限。
+        if sample == "calendar" {
+            let today = Date.now
+            try store.saveFixed(nil, text: "读十页书", start: today, slot: .anytime, settings: FixedSchedule())
+            try store.schedule([], plan: .init(day: today, slot: .morning), newText: "量一下书房的窗户")
+            try store.schedule([], plan: .init(day: today, slot: .afternoon, repeatDays: 3), newText: "去取样品")
+            return
+        }
         if sample == "home-many-projects" {
             let colors = ["sage", "taupe", "terracotta", "slate"]
             let names = ["晚间阅读", "手帐素材", "家庭清单", "春日相册", "办公小事", "随手摘录", "花草养护", "厨房灵感",

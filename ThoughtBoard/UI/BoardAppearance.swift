@@ -50,10 +50,11 @@ final class BoardAppearance {
     }
 }
 
-/// 首页和搜索结果使用同一套卡片尺寸。
+/// 首页按当前列表编号，整理和备忘录仍使用类型图标。
 struct IdeaSummary: View {
     let idea: IdeaRecord
     let index: Int
+    var numbered = false
     var project: String?
     var detail: String?
     var selected: Bool?
@@ -65,8 +66,15 @@ struct IdeaSummary: View {
     var body: some View {
         let colors = appearance.palette.colors.tints
         HStack(spacing: 12) {
-            Image(systemName: idea.entryKind == .memo ? "doc.text" : (idea.entryKind == .todo ? "checkmark" : "bubble.left"))
-                .font(.system(size: 16))
+            Group {
+                if numbered {
+                    Text(String(format: "%02d", index + 1)).font(.caption.monospacedDigit())
+                        .lineLimit(1).minimumScaleFactor(0.65)
+                } else {
+                    Image(systemName: idea.entryKind == .memo ? "doc.text" : (idea.entryKind == .todo ? "checkmark" : "bubble.left"))
+                        .font(.system(size: 16))
+                }
+            }
                 .frame(width: 32, height: 32)
                 .background(Cosmos.color(colors[index % colors.count]), in: Circle())
                 .accessibilityHidden(true)
@@ -98,6 +106,11 @@ struct IdeaSummary: View {
 
     private var metadata: String {
         let time = idea.createdAt.formatted(date: .omitted, time: .shortened)
+        if numbered {
+            let stamp = Calendar.current.isDate(idea.createdAt, inSameDayAs: appearance.date)
+                ? time : ideaTimeLabel(idea.createdAt) + " " + time
+            return [project, stamp, idea.source == .speech ? "语音" : nil].compactMap { $0 }.joined(separator: " · ")
+        }
         let day = Calendar.current.isDate(idea.createdAt, inSameDayAs: appearance.date)
             ? (project == nil ? "" : "今天 ") : ideaTimeLabel(idea.createdAt) + " "
         return [day + time, idea.source == .speech ? "语音" : nil, project].compactMap { $0 }.joined(separator: " · ")

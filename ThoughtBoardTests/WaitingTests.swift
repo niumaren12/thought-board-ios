@@ -44,6 +44,9 @@ final class WaitingTests: XCTestCase {
         let ids = Set([a.id, b.id])
         _ = try r.setWaiting(b, waiting: true)
         let before = r.ideas
+        // 确认期间另一端把已选念头移入等等，不能继续执行旧删除请求。
+        XCTAssertThrowsError(try r.softDeleteIdeas(ids, in: p.id, protectWaiting: true))
+        XCTAssertEqual(r.ideas, before)
         XCTAssertThrowsError(try r.softDeleteIdeas(ids, in: p.id, ordinaryOnly: true))
         XCTAssertEqual(before, r.ideas)
         try r.softDeleteIdeas([a.id], in: p.id, ordinaryOnly: true)

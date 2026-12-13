@@ -28,12 +28,17 @@ struct ProjectDetail: View {
     let onNotice: (String, (() -> Void)?) -> Void
     let notice: Notice?
 
-    @Environment(\.dismiss) private var dismiss
+    let onFocus: (Bool) -> Void
+    let onSwipe: (CGFloat) -> Void
+    let onMenu: () -> Void
+    let heading: (AnyView, Bool, Bool) -> AnyView
+    let bottomBar: AnyView
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(BoardAppearance.self) private var appearance
-    @ScaledMetric(relativeTo: .title) private var titleSize: CGFloat = 30
+    @State private var headerHeight: CGFloat = 0
     @ScaledMetric private var ideaSize: CGFloat = 15
     @State private var showsDeleted = false
     @State private var headerScrolled = false
@@ -76,10 +81,14 @@ struct ProjectDetail: View {
         let numberColumn = indexWidth + CGFloat(max(0, String(active.count + deleted.count).count - 2)) * extraDigitWidth
 
         VStack(spacing: 0) {
+            heading(AnyView(trailingButton), batchSelection != nil, dockExpanded)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                    if !dockExpanded { headerHeight = $0 }
+                }
             ScrollViewReader { scroll in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
-                        header(activeCount: active.count, deletedCount: deleted.count)
+                        header(activeCount: main.count, deletedCount: deleted.count)
                             .id(RowIdentity.header)
                         ForEach(Array(main.enumerated()), id: \.element.id) { index, idea in
                             Group {
@@ -101,9 +110,11 @@ struct ProjectDetail: View {
                         if waitingExpanded || batchSelection != nil {
                             ForEach(waiting) { idea in
                                 Group {
-                                    if let batchSelection {
+                                    if batchSelection != nil {
                                         batchRow(idea, index: 0, numberColumn: numberColumn,
-                                                 selected: batchSelection.contains(idea.id))
+                                                 selected: false)
+                                            .disabled(true)
+                                            .accessibilityHint("等等里的念头不参与批量删除")
                                     } else {
                                         activeRow(idea, index: 0, numberColumn: numberColumn)
                                     }
@@ -123,8 +134,11 @@ struct ProjectDetail: View {
                     }
                     .padding(.horizontal, 22)
                     .padding(.bottom, 15)
+                    .background { swipeBackground }
                 }
+                .background { swipeBackground }
                 .coordinateSpace(name: "project-list")
+                .accessibilityIdentifier("project-list")
                 .scrollDismissesKeyboard(.interactively)
                 .scrollIndicators(.hidden)
                 .onChange(of: dockExpanded ? nil : lastSave, initial: true) { _, id in
@@ -149,35 +163,31 @@ struct ProjectDetail: View {
                 batchBar(active: active, selection: batchSelection)
             } else if let capture {
                 InputDock(placeholder: "在「\(project.name)」里记一个念头…", capture: capture,
-                          onFocus: { _ in },
-                          maximumHeight: dockAvailableHeight - 8,
-                          upperContentHeight: notice == nil ? 0 : 52,
+                          onFocus: onFocus,
+                          maximumHeight: dockAvailableHeight - 64,
+                          upperContentHeight: max(0, headerHeight - 56) + (notice == nil ? 0 : 52),
                           onExpanded: { dockExpanded = $0 }, onContentsChanged: { dockHasContent = $0 },
-                          inputIdentifier: "project-idea-input")
+                          inputIdentifier: "project-idea-input", alwaysShowsSend: false)
+            }
+            if !dockExpanded {
+                bottomBar.disabled(batchSelection != nil)
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dockAvailableHeight = $0 }
+        .overlay(alignment: .leading) {
+            Color.clear.frame(width: 18).contentShape(Rectangle())
+                .gesture(DragGesture().onEnded { value in
+                    guard value.translation.width > 52, value.translation.width > abs(value.translation.height) else { return }
+                    if batchSelection != nil { cancelSelection() } else { onSwipe(value.translation.width) }
+                })
+                .accessibilityHidden(true)
+        }
         .overlay(alignment: .top, content: copyToastOverlay)
         .accessibilityHidden(showsProjectActions)
         .overlay(alignment: .topTrailing) {
-            if showsProjectActions { projectMenuOverlay }
+            if showsProjectActions { projectMenuOverlay.padding(.top, 54) }
         }
         .background(appearance.background.ignoresSafeArea())
-        .navigationBarBackButtonHidden()
-        .background(ProjectEdgePop(isSelecting: batchSelection != nil, exitSelection: cancelSelection))
-        .toolbar(.visible, for: .navigationBar)
-        .toolbarBackground(appearance.background, for: .navigationBar)
-        .toolbar {
-            if #available(iOS 26.0, *) {
-                ToolbarItem(placement: .topBarLeading) { backButton }
-                    .sharedBackgroundVisibility(.hidden)
-                ToolbarItem(placement: .topBarTrailing) { trailingButton }
-                    .sharedBackgroundVisibility(.hidden)
-            } else {
-                ToolbarItem(placement: .topBarLeading) { backButton }
-                ToolbarItem(placement: .topBarTrailing) { trailingButton }
-            }
-        }
         .onChange(of: deleted.count) { _, current in
             if current == 0 { showsDeleted = false }
         }
@@ -188,21 +198,20 @@ struct ProjectDetail: View {
             copyToast = nil
         }
         .alert(pendingDeletion?.allIdeas == true
-               ? "删除「\(project.name)」的所有念头？"
+               ? "删除「\(project.name)」的 \(pendingDeletion?.ids.count ?? 0) 条念头？"
                : "删除这 \(pendingDeletion?.ids.count ?? 0) 个念头？", isPresented: Binding(
             get: { pendingDeletion != nil }, set: { if !$0 { pendingDeletion = nil } }
         ), presenting: pendingDeletion) { request in
-            Button(request.allIdeas ? "全部删除" : "删除", role: .destructive) {
+            Button(request.allIdeas ? "删除 \(request.ids.count) 条" : "删除", role: .destructive) {
                 apply {
-                    try repository.softDeleteIdeas(request.ids, in: project.id, ordinaryOnly: request.allIdeas)
+                    try repository.softDeleteIdeas(request.ids, in: project.id, ordinaryOnly: request.allIdeas, protectWaiting: true)
                     cancelSelection()
                 }
             }
             Button("取消", role: .cancel) {}
         } message: { request in
-            Text(request.allIdeas
-                 ? "将把 \(request.ids.count) 条念头移入「已删除」，可随时恢复。项目本身会保留。" + (request.waitingCount > 0 ? "\n「等等」中的 \(request.waitingCount) 条念头会保留。" : "")
-                 : "之后可在已删除中恢复。")
+            Text((request.waitingCount > 0 ? "「等等」里的 \(request.waitingCount) 条会保留。\n" : "")
+                 + "删除的念头可以在「已删除」中恢复。")
         }
         .alert("彻底删除这个念头？", isPresented: Binding(
             get: { purging != nil }, set: { if !$0 { purging = nil } }
@@ -215,10 +224,13 @@ struct ProjectDetail: View {
     private var secondary: Color { contrast == .increased ? Cosmos.accessibleInk : Cosmos.secondary }
     private var deletedNumber: Color { contrast == .increased ? Cosmos.accessibleInk : Cosmos.secondary }
 
-    private var backButton: some View {
-        RoundControl(icon: "chevron.left", label: "返回", size: 44) {
-            if batchSelection != nil { cancelSelection() }
-            else { dismiss() }
+    /// 只在空白处识别翻页。卡片横滑由行内手势区分操作和翻页。
+    @ViewBuilder private var swipeBackground: some View {
+        if batchSelection == nil && !dockExpanded {
+            Color.clear.contentShape(Rectangle())
+                .simultaneousGesture(DragGesture().onEnded { value in
+                    if abs(value.translation.width) > abs(value.translation.height) { onSwipe(value.translation.width) }
+                })
         }
     }
 
@@ -292,7 +304,7 @@ struct ProjectDetail: View {
 
     /// 全选以当前有效项为准，删除以确认时的稳定标识为准。
     private func batchBar(active: [IdeaRecord], selection: Set<UUID>) -> some View {
-        let available = Set(active.map(\.id))
+        let available = Set(active.filter { !$0.isWaiting }.map(\.id))
         let selected = selection.intersection(available)
         let allSelected = !available.isEmpty && selected == available
         return HStack(spacing: 8) {
@@ -305,7 +317,7 @@ struct ProjectDetail: View {
             }
             .disabled(available.isEmpty)
             .accessibilityIdentifier("project-batch-toggle-all")
-            Button { pendingDeletion = DeletionRequest(ids: selected, allIdeas: false) } label: {
+            Button { pendingDeletion = DeletionRequest(ids: selected, allIdeas: false, waitingCount: active.count - available.count) } label: {
                 Text("删除").font(CosmosType.font(15))
                     .foregroundStyle(selected.isEmpty ? Cosmos.secondary : Self.deletionInk)
                     .frame(minWidth: 44, minHeight: 44)
@@ -337,6 +349,7 @@ struct ProjectDetail: View {
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 0) {
+                projectMenuItem("打开菜单", icon: "line.3.horizontal", id: "home-menu", action: onMenu)
                 projectMenuItem("编辑项目", icon: "pencil", id: "project-edit") {
                     capture?.interrupted()
                     swipeReveal = nil
@@ -382,29 +395,9 @@ struct ProjectDetail: View {
         batchSelection = nil
     }
 
-    /// 色点和标题共享点击范围，计数仍可单独被读到。
+    /// 标题已在首页标签展示，计数仅包含正文，保留拖回正文的落点。
     private func header(activeCount: Int, deletedCount: Int) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Button { if batchSelection == nil { onEditProject() } } label: {
-                HStack(spacing: 10) {
-                    Circle().fill(Cosmos.planet(project.colorToken, increased: contrast == .increased))
-                        .frame(width: 16, height: 16).accessibilityHidden(true)
-                    Text(project.name).font(.system(size: titleSize, weight: .bold))
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(Cosmos.ink)
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityHint("编辑项目")
-            .accessibilityIdentifier("project-header")
-            .disabled(batchSelection != nil)
-            Text(appearance.playful ? "\(project.name)的事，一件一件来。" : "这个项目里的念头")
-                .font(.subheadline).foregroundStyle(Cosmos.color(ThemeTokens.Color.secondaryText))
-                .lineLimit(2)
+        VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text("念头 · \(activeCount)")
                     .font(.footnote).foregroundStyle(Cosmos.ink)
@@ -424,7 +417,6 @@ struct ProjectDetail: View {
                 proxy.frame(in: .named("project-list")).minY < 0
             } action: { headerScrolled = $0 }
         }
-        .padding(.top, 14)
     }
 
     /// 即使没有内容也保留落点。折叠时拖入会重新展开。
@@ -486,7 +478,8 @@ struct ProjectDetail: View {
                 ink: Cosmos.color(0x5F6E62), action: { onMoveToUnclassified(idea) }
             ),
             leftSwipe: .init(title: "删除", identifier: "project-swipe-delete", width: 54,
-                             ink: Cosmos.danger, action: { softDelete(idea) })
+                             ink: Cosmos.danger, action: { softDelete(idea) }),
+            pageSwipe: dockExpanded ? nil : onSwipe
         ) {
             ideaPreview(idea, number: number, numberColumn: numberColumn)
                 .padding(.trailing, 44)
@@ -503,7 +496,9 @@ struct ProjectDetail: View {
                 .accessibilityAddTraits(.isButton)
                 .accessibilityLabel(idea.isWaiting ? "等等，\(idea.text)" : "第\(number)条，\(idea.text)")
                 .accessibilityAction(.default) { edit() }
-                .accessibilityAction(named: "选择") { beginSelection(with: idea.id) }
+                .accessibilityActions {
+                    if !idea.isWaiting { Button("选择") { beginSelection(with: idea.id) } }
+                }
                 .accessibilityActions {
                     if idea.entryKind == .idea {
                         Button(idea.isWaiting ? "移回念头" : "移入等等") {
@@ -988,96 +983,6 @@ struct ProjectRowPan: UIGestureRecognizerRepresentable {
                                shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
             guard let scroll = other.view as? UIScrollView else { return false }
             return other === scroll.panGestureRecognizer
-        }
-    }
-}
-
-/// 自定义返回按钮沿用导航控制器的原生左缘交互。多选优先消费一次返回。
-private struct ProjectEdgePop: UIViewControllerRepresentable {
-    let isSelecting: Bool
-    let exitSelection: () -> Void
-
-    func makeUIViewController(context: Context) -> Controller { Controller() }
-
-    func updateUIViewController(_ controller: Controller, context: Context) {
-        controller.isSelecting = isSelecting
-        controller.exitSelection = exitSelection
-        controller.connect()
-    }
-
-    static func dismantleUIViewController(_ controller: Controller, coordinator: ()) {
-        controller.disconnect()
-    }
-
-    final class Controller: UIViewController, UIGestureRecognizerDelegate {
-        var isSelecting = false
-        var exitSelection: (() -> Void)?
-        private weak var edge: UIGestureRecognizer?
-        private weak var previousDelegate: (any UIGestureRecognizerDelegate)?
-        private var edgeWasEnabled = false
-        private weak var contentGesture: UIGestureRecognizer?
-        private var contentWasEnabled = false
-
-        override func loadView() {
-            let placeholder = UIView()
-            placeholder.isUserInteractionEnabled = false
-            view = placeholder
-        }
-
-        override func didMove(toParent parent: UIViewController?) {
-            super.didMove(toParent: parent)
-            if parent == nil { disconnect() }
-            else { connect() }
-        }
-
-        override func viewDidAppear(_ animated: Bool) {
-            super.viewDidAppear(animated)
-            connect()
-        }
-
-        /// 仅在项目详情锁定左缘范围，离开时归还 UIKit 原有的代理和开关。
-        func connect() {
-            guard let navigationController, let edge = navigationController.interactivePopGestureRecognizer else { return }
-            if self.edge !== edge {
-                disconnect()
-                self.edge = edge
-                previousDelegate = edge.delegate
-                edgeWasEnabled = edge.isEnabled
-                if #available(iOS 26.0, *), let content = navigationController.interactiveContentPopGestureRecognizer {
-                    contentGesture = content
-                    contentWasEnabled = content.isEnabled
-                }
-            }
-            edge.delegate = self
-            if !edge.isEnabled { edge.isEnabled = true }
-            if contentGesture?.isEnabled == true { contentGesture?.isEnabled = false }
-        }
-
-        func disconnect() {
-            if let edge, edge.delegate === self {
-                edge.delegate = previousDelegate
-                edge.isEnabled = edgeWasEnabled
-                contentGesture?.isEnabled = contentWasEnabled
-            }
-            edge = nil
-            previousDelegate = nil
-            contentGesture = nil
-        }
-
-        /// 拒绝竖向起手。识别到多选返回后，结束选择并留在同一项目。
-        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard let navigationController, navigationController.viewControllers.count > 1,
-                  navigationController.transitionCoordinator == nil,
-                  navigationController.presentedViewController == nil else { return false }
-            if let pan = gestureRecognizer as? UIPanGestureRecognizer {
-                let velocity = pan.velocity(in: gestureRecognizer.view)
-                guard abs(velocity.x) > abs(velocity.y) else { return false }
-            }
-            if isSelecting {
-                Task { @MainActor [weak self] in self?.exitSelection?() }
-                return false
-            }
-            return true
         }
     }
 }

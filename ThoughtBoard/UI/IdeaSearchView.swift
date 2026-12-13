@@ -3,6 +3,7 @@ import SwiftUI
 /// 搜索页持有自己的输入与焦点，编辑结果仍由首页的现有编辑流程负责。
 struct IdeaSearchView: View {
     let repository: BoardRepository
+    let onOpenProject: (UUID) -> Void
     let onOpenIdea: (UUID) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -39,7 +40,7 @@ struct IdeaSearchView: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(Cosmos.accessibleInk)
                 .accessibilityHidden(true)
-            TextField("搜索念头", text: $query)
+            TextField("搜索", text: $query)
                 .font(.body)
                 .foregroundStyle(Cosmos.ink)
                 .textInputAutocapitalization(.never)
@@ -48,6 +49,12 @@ struct IdeaSearchView: View {
                 .onSubmit { queryFocused = false }
                 .accessibilityLabel("搜索关键词")
                 .accessibilityIdentifier("search-query")
+            if !query.isEmpty {
+                Button { query = ""; queryFocused = true } label: {
+                    Image(systemName: "xmark").font(.footnote).frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("清空搜索")
+            }
         }
         .padding(.horizontal, 13)
         .frame(minHeight: 46)
@@ -60,11 +67,12 @@ struct IdeaSearchView: View {
     @ViewBuilder
     private var results: some View {
         let matches = repository.searchIdeas(query)
+        let projects = repository.searchProjects(query)
         if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            emptyState("输入关键词搜索念头")
-        } else if matches.isEmpty {
+            emptyState("搜项目、念头、待办和备忘录")
+        } else if matches.isEmpty && projects.isEmpty {
             VStack(spacing: 8) {
-                Text("没找到相关念头").font(.headline)
+                Text("没有找到相关内容").font(.headline)
                 if appearance.playful { Text(noMatchHint).font(.subheadline).foregroundStyle(Cosmos.secondary) }
                 Spacer()
             }
@@ -75,14 +83,26 @@ struct IdeaSearchView: View {
                                           uniquingKeysWith: { first, _ in first })
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
-                    Text(matches.allSatisfy { $0.entryKind == .idea } ? "念头 · \(matches.count)" : "结果 · \(matches.count)").font(.footnote.bold()).foregroundStyle(Cosmos.ink)
+                    Text("结果 · \(matches.count + projects.count)").font(.footnote.bold()).foregroundStyle(Cosmos.ink)
                         .padding(.horizontal, 12).frame(minHeight: 30)
                         .background(Cosmos.color(appearance.palette.colors.tints[0]), in: Capsule())
                         .accessibilityIdentifier("search-count")
-                    ForEach(Array(matches.enumerated()), id: \.element.id) { index, idea in
+                    let grouped = Dictionary(grouping: repository.allActiveIdeas.filter { $0.entryKind == .idea }, by: \.projectID)
+                    ForEach(projects) { project in
+                        let notes = grouped[project.id] ?? []
+                        let waiting = notes.filter(\.isWaiting).count
+                        Button { onOpenProject(project.id) } label: {
+                            resultCard(project.name, icon: "folder", tint: 0xDDEBFD,
+                                       detail: "项目 · \(notes.count - waiting) 条念头，\(waiting) 条等等")
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("项目，\(project.name)")
+                        .accessibilityIdentifier("search-project")
+                    }
+                    ForEach(matches) { idea in
                         let project = idea.projectID.flatMap { projectNames[$0] } ?? "未归类"
                         let prefix = idea.entryKind == .todo ? "待办 · " : (idea.entryKind == .memo ? "备忘录 · " : "")
-                        result(idea, index: index, project: prefix + project)
+                        result(idea, project: prefix + project)
                     }
                 }
                 .padding(.bottom, 12)
@@ -100,7 +120,7 @@ struct IdeaSearchView: View {
     }
 
     /// 使用正文开头作为摘要，辅助功能朗读项目和日期。
-    private func result(_ idea: IdeaRecord, index: Int, project: String) -> some View {
+    private func result(_ idea: IdeaRecord, project: String) -> some View {
         let excerpt = String(idea.fullText.prefix(140))
         let summary = excerpt == idea.fullText ? excerpt : excerpt + "…"
         let date = idea.createdAt.formatted(date: .abbreviated, time: .omitted)
@@ -108,10 +128,43 @@ struct IdeaSearchView: View {
             queryFocused = false
             onOpenIdea(idea.id)
         } label: {
-            IdeaSummary(idea: idea, index: index, project: project)
+            switch idea.entryKind {
+            case .idea: resultCard(idea.fullText, icon: "bubble.left", tint: 0xEDE6FC, detail: "\(project) · \(date)")
+            case .todo: resultCard(idea.fullText, icon: "checkmark", tint: 0xFCE7DE, detail: "\(project) · \(date)")
+            case .memo: resultCard(idea.fullText, icon: "doc.text", tint: 0xD9F0E9, detail: "\(project) · \(date)")
+            }
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(summary)，\(project)，\(date)")
         .accessibilityIdentifier("search-result")
+    }
+
+    /// 正文命中较靠后时，让摘要从关键词前开始，保留原有字符宽度和大小写。
+    private func highlighted(_ text: String) -> Text {
+        let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let range = text.range(of: keyword, options: BoardRepository.searchOptions) else {
+            return Text(text)
+        }
+        let start = text.index(range.lowerBound, offsetBy: -18, limitedBy: text.startIndex) ?? text.startIndex
+        let excerpt = String(text[start...])
+        var value = AttributedString(excerpt)
+        if let hit = value.range(of: String(text[range])) {
+            value[hit].backgroundColor = Cosmos.color(0xFFF0B6)
+        }
+        return Text(value)
+    }
+
+    private func resultCard(_ text: String, icon: String, tint: UInt32, detail: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon).frame(width: 34, height: 34).background(Cosmos.color(tint), in: Circle())
+            VStack(alignment: .leading, spacing: 5) {
+                highlighted(text).font(.body).lineLimit(2)
+                Text(detail).font(.footnote).foregroundStyle(Cosmos.secondary)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(.caption).foregroundStyle(Cosmos.secondary)
+        }
+        .foregroundStyle(Cosmos.ink).padding(14)
+        .background(Cosmos.surface, in: RoundedRectangle(cornerRadius: 17))
     }
 }

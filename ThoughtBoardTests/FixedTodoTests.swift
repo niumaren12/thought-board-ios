@@ -6,6 +6,29 @@ import SwiftData
 final class FixedTodoTests: XCTestCase {
     private func date(_ key: String) throws -> Date { try XCTUnwrap(TodoPlan.date(key)) }
 
+    /// 跨年、固定待办、重复到完成和单日待办的角标应与点开当天的列表相同。
+    func testCalendarCountsAgreeWithDailyListAcrossYearBoundary() throws {
+        let r = try BoardRepository(container: BoardRepository.makeContainer(inMemory: true))
+        let days = try ["2026-12-30", "2026-12-31", "2027-01-01", "2027-01-02"].map(date)
+        let today = days[1]
+        try r.saveFixed(nil, text: "每天", start: today, slot: .evening, settings: FixedSchedule())
+        try r.schedule([], plan: .init(day: today, slot: .morning, repeatDays: 2), newText: "跟进")
+        try r.schedule([], plan: .init(day: today, slot: .evening), newText: "单次")
+        func verify(_ expected: [Int]) {
+            let counts = r.pendingTodoCounts(on: days + [today], today: today)
+            XCTAssertEqual(days.map { counts[TodoPlan.key($0), default: 0] }, expected)
+            for day in days {
+                XCTAssertEqual(counts[TodoPlan.key(day), default: 0],
+                    r.todos(on: day, today: today).filter { !$0.marked(on: day) }.count)
+            }
+        }
+        verify([0, 3, 1, 2])
+        try r.toggleFixed(XCTUnwrap(r.fixedTodos.first), on: today, now: today)
+        try r.toggleDone(XCTUnwrap(r.todos.first { $0.text == "跟进" }), now: today)
+        try r.softDeleteIdea(XCTUnwrap(r.todos.first { $0.text == "单次" }).id)
+        verify([0, 0, 1, 1])
+    }
+
     func testPatternStartsOnLocalDateAndRespectsShortMonths() throws {
         let cal = TodoPlan.calendar
         func next(_ rule: FixedPattern, _ day: String, start: String = "2026-12-13") throws -> String {

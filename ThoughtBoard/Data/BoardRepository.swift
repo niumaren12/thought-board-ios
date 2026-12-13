@@ -224,12 +224,21 @@ final class BoardRepository {
         }
     }
 
+    /// 项目与记录使用一致的匹配规则。匹配项目名只返回项目入口，不展开所有下属记录。
+    static let searchOptions: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
+
+    func searchProjects(_ query: String) -> [ProjectRecord] {
+        let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keyword.isEmpty else { return [] }
+        return projects.filter { $0.name.range(of: keyword, options: Self.searchOptions) != nil }
+    }
+
     /// 在按创建时间倒序的快照中搜索正文，排除回收站里的念头和项目。
     func searchIdeas(_ query: String, limit: Int = .max) -> [IdeaRecord] {
         let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !keyword.isEmpty, limit > 0 else { return [] }
         let matches = visibleIdeas.filter { idea in
-            let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
+            let options = Self.searchOptions
             return idea.text.range(of: keyword, options: options) != nil
                 || idea.title?.range(of: keyword, options: options) != nil
         }
@@ -515,12 +524,13 @@ final class BoardRepository {
     }
 
     /// 只提交全部仍属本项目的有效念头，发现过期标识时保留整批。
-    func softDeleteIdeas(_ ids: Set<UUID>, in projectID: UUID?, ordinaryOnly: Bool = false) throws {
+    func softDeleteIdeas(_ ids: Set<UUID>, in projectID: UUID?, ordinaryOnly: Bool = false, protectWaiting: Bool = false) throws {
         guard !ids.isEmpty else { return }
         let project = try projectID.map(requireProject)
         let items = try ids.map { id in
             let idea = try requireIdea(id)
             guard idea.projectID == projectID, idea.deletedAt == nil,
+                  !protectWaiting || !idea.record.isWaiting,
                   !ordinaryOnly || (idea.record.entryKind == .idea && !idea.record.isWaiting) else {
                 throw BoardRepositoryError.invalidIdeaState
             }

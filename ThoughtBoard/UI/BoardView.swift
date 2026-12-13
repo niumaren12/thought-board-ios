@@ -54,18 +54,7 @@ struct BoardView: View {
                     case .trash:
                         ProjectTrash(repository: repository)
                     case .search:
-                        IdeaSearchView(repository: repository, onOpenIdea: openIdea)
-                    case .project(let id):
-                        if let project = repository.projects.first(where: { $0.id == id }) {
-                            ProjectDetail(
-                                project: project, repository: repository, capture: drafts[id], lastSave: $lastProjectSave,
-                                onEditIdea: openIdea, onEditProject: { route = .project(id) },
-                                onMoveToUnclassified: moveToUnclassified,
-                                onNotice: { message, undo in show(message, undo: undo) }, notice: notice
-                            )
-                        } else {
-                            ContentUnavailableView("找不到这个项目", systemImage: "tray")
-                        }
+                        IdeaSearchView(repository: repository, onOpenProject: openProject, onOpenIdea: openIdea)
                     }
                 }
         }
@@ -77,7 +66,7 @@ struct BoardView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             keyboardVisible = false
         }
-        .task { restoreVoice(in: path.last?.projectID ?? scope.projectID) }
+        .task { restoreVoice(in: scope.projectID) }
         .onChange(of: quickCapture.pending?.id, initial: true) { _, _ in openQuickCaptureIfReady() }
         .onChange(of: scenePhase) { _, _ in openQuickCaptureIfReady() }
         .task(id: scenePhase) {
@@ -103,7 +92,7 @@ struct BoardView: View {
         .onChange(of: repository.contentRevision) { _, _ in
             if scenePhase == .active && sync?.hasPendingChanges == true { sync?.synchronize() }
         }
-        .onChange(of: path) { _, _ in restoreVoice(in: path.last?.projectID ?? scope.projectID) }
+        .onChange(of: path) { _, _ in restoreVoice(in: scope.projectID) }
         .onChange(of: repository.projects.map(\.id)) { _, ids in
             if let id = scope.projectID, !ids.contains(id) { selectScope(.all) }
         }
@@ -194,72 +183,26 @@ struct BoardView: View {
         }
     }
 
-    /// 输入时继续让输入条紧贴键盘；切换标签只换页面，保留原来的录音状态和草稿对象。
+    /// 项目和全部共用标题、标签和菜单；输入条随各自草稿切换，键盘出现时收起底栏。
     private var writingHome: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Text(appearance.date.formatted(.dateTime.month().day().weekday(.wide).locale(Locale(identifier: "zh_CN"))))
-                    .font(.subheadline).foregroundStyle(Cosmos.secondary)
-                Spacer(minLength: 0)
-                RoundControl(icon: "magnifyingglass", label: "搜索念头", size: 44, action: openSearch)
-                    .accessibilityIdentifier("home-search")
-                    .disabled(writingCapture?.isCapturing == true)
-                RoundControl(icon: "ellipsis", label: "打开菜单", size: 44, action: openMenu)
-                    .accessibilityIdentifier("home-menu")
-            }
-            .padding(.horizontal, 22)
-            .padding(.top, 6)
-            .background { menuSwipeSurface }
-
-            GeometryReader { writingArea in
-                VStack(spacing: 0) {
-                    if !homeDockExpanded {
-                        projectTabs
-                        Text(scope.projectID == nil ? appearance.greeting : "轻点上方项目名，进入项目详情。")
-                            .font(.system(size: hintSize))
-                            .foregroundStyle(Cosmos.color(ThemeTokens.Color.secondaryText))
-                            .lineLimit(2)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 22)
-                            .padding(.vertical, 10)
-                            .background { menuSwipeSurface }
-                            .accessibilityIdentifier("home-greeting")
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { greetingHeight = $0 }
-                    }
-                    homeList(scope)
-                        .id(scope)
-                        .transition(reduceMotion ? .identity : .push(from: swipingForward ? .trailing : .leading))
-                        .offset(x: endOffset)
-                        .clipped()
-                        .opacity(homeDockExpanded ? 0 : 1)
-                        .allowsHitTesting(!homeDockExpanded)
-                        .accessibilityHidden(homeDockExpanded)
-                    if let notice, !homeDockExpanded {
-                        QuietNotice(text: notice.text, actionLabel: notice.actionLabel, action: notice.action)
-                    }
-                    if !keyboardVisible && !homeDockExpanded {
-                        BoardTabs(page: .ideas) { target in
-                            homeCardMenu = nil
-                            homeReveal = nil
-                            homeInputFocused = false
-                            page = target
-                        }
-                        .padding(.bottom, 8)
-                        .disabled(writingCapture?.isCapturing == true)
-                    }
-                    if let capture = writingCapture {
-                        InputDock(placeholder: writingPlaceholder, capture: capture, onFocus: { focused in
-                            homeInputFocused = focused
-                            if focused { homeReveal = nil }
-                        }, maximumHeight: writingArea.size.height - 8,
-                        upperContentHeight: greetingHeight + homeIdeasHeaderHeight + (notice == nil ? 0 : 52),
-                        onExpanded: { homeDockExpanded = $0 }, alwaysShowsSend: false)
-                        .id(scope.projectID)
-                    }
-                }
+            if let id = scope.projectID, let project = repository.projects.first(where: { $0.id == id }) {
+                ProjectDetail(
+                    project: project, repository: repository, capture: drafts[id], lastSave: $lastProjectSave,
+                    onEditIdea: openIdea, onEditProject: { route = .project(id) },
+                    onMoveToUnclassified: moveToUnclassified, onNotice: show, notice: notice,
+                    onFocus: { homeInputFocused = $0 }, onSwipe: pageSwipe, onMenu: openMenu,
+                    heading: { actions, selecting, expanded in
+                        AnyView(writingHeader(selecting: selecting, expanded: expanded) { actions })
+                    },
+                    bottomBar: AnyView(bottomBar)
+                )
+                .id(id)
+                .offset(x: endOffset)
+            } else {
+                feed
             }
         }
-        .overlay(alignment: .leading) { menuSwipeSurface.frame(width: 18).accessibilityHidden(true) }
         .background(appearance.background.ignoresSafeArea())
         .overlayPreferenceValue(HomeCardMenuAnchor.self) { anchors in
             if let id = homeCardMenu, let anchor = anchors[id],
@@ -271,6 +214,86 @@ struct BoardView: View {
         }
     }
 
+    private func writingHeader<Actions: View>(selecting: Bool, expanded: Bool,
+                                               @ViewBuilder actions: () -> Actions) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text(appearance.date.formatted(.dateTime.month().day().weekday(.wide).locale(Locale(identifier: "zh_CN"))))
+                    .font(.subheadline).foregroundStyle(Cosmos.secondary)
+                Spacer(minLength: 0)
+                if !selecting {
+                    RoundControl(icon: "magnifyingglass", label: "搜索", size: 44, action: openSearch)
+                        .accessibilityIdentifier("home-search")
+                        .disabled(writingCapture?.isCapturing == true)
+                }
+                actions()
+            }
+            .padding(.horizontal, 22).padding(.top, 6)
+            .background { if !selecting { menuSwipeSurface } }
+
+            if !expanded {
+                projectTabs.disabled(selecting || writingCapture?.isCapturing == true)
+                Text(appearance.greeting)
+                    .font(.system(size: hintSize))
+                    .foregroundStyle(Cosmos.color(ThemeTokens.Color.secondaryText))
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 10)
+                    .background { if !selecting { menuSwipeSurface } }
+                    .accessibilityIdentifier("home-greeting")
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { greetingHeight = $0 }
+            }
+        }
+    }
+
+    @ViewBuilder private var bottomBar: some View {
+        if !keyboardVisible {
+            BoardTabs(page: .ideas) { target in
+                homeCardMenu = nil
+                homeReveal = nil
+                homeInputFocused = false
+                page = target
+            }
+            .disabled(writingCapture?.isCapturing == true)
+        }
+    }
+
+    private var feed: some View {
+        VStack(spacing: 0) {
+            writingHeader(selecting: false, expanded: homeDockExpanded) {
+                RoundControl(icon: "ellipsis", label: "打开菜单", size: 44, action: openMenu)
+                    .accessibilityIdentifier("home-menu")
+            }
+            GeometryReader { writingArea in
+                VStack(spacing: 0) {
+                    homeList(scope)
+                        .id(scope)
+                        .transition(reduceMotion ? .identity : .push(from: swipingForward ? .trailing : .leading))
+                        .offset(x: endOffset)
+                        .clipped()
+                        .opacity(homeDockExpanded ? 0 : 1)
+                        .allowsHitTesting(!homeDockExpanded)
+                        .accessibilityHidden(homeDockExpanded)
+                    if let notice, !homeDockExpanded {
+                        QuietNotice(text: notice.text, actionLabel: notice.actionLabel, action: notice.action)
+                    }
+                    if let capture = writingCapture {
+                        InputDock(placeholder: appearance.placeholder, capture: capture, onFocus: { focused in
+                            homeInputFocused = focused
+                            if focused { homeReveal = nil }
+                        }, maximumHeight: writingArea.size.height + (homeDockExpanded ? 0 : greetingHeight + homeIdeasHeaderHeight) - 8,
+                        upperContentHeight: greetingHeight + homeIdeasHeaderHeight + (notice == nil ? 0 : 52),
+                        onExpanded: { homeDockExpanded = $0 }, alwaysShowsSend: false)
+                        .id(scope.projectID)
+                    }
+                    if !homeDockExpanded { bottomBar }
+                }
+            }
+        }
+        .overlay(alignment: .leading) { menuSwipeSurface.frame(width: 18).accessibilityHidden(true) }
+    }
+
     /// 「全部」复用快照的创建时间顺序，排除已移入回收站的项目。
     private func homeList(_ selected: IdeaScope) -> some View {
         let ideas = (selected == .all ? repository.allActiveIdeas : repository.activeIdeas(in: selected.projectID))
@@ -278,16 +301,13 @@ struct BoardView: View {
         // 按连续日期区段展示，保留未归类的历史手动顺序。
         let today = Calendar.current.dateInterval(of: .day, for: appearance.date)
         let groups = HomeIdeaSection.group(ideas, today: today)
+        let names = Dictionary(repository.projects.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         return GeometryReader { viewport in
             ScrollViewReader { scroll in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
-                        if selected.projectID != nil && ideas.isEmpty {
-                            Text("项目里还没有念头").font(.subheadline)
-                                .foregroundStyle(Cosmos.secondary).padding(.vertical, 18)
-                        }
                         ForEach(groups, id: \.offset) { section in
-                            ideaSection(section.title, ideas: section.ideas, offset: section.offset)
+                            ideaSection(section.title, ideas: section.ideas, offset: section.offset, names: names)
                         }
                     }
                     .scrollTargetLayout()
@@ -313,7 +333,7 @@ struct BoardView: View {
     }
 
     @ViewBuilder
-    private func ideaSection(_ title: String, ideas: [IdeaRecord], offset: Int) -> some View {
+    private func ideaSection(_ title: String, ideas: [IdeaRecord], offset: Int, names: [UUID: String]) -> some View {
         if !ideas.isEmpty {
             Text("\(title) · \(ideas.count)")
                 .font(.system(size: groupSize)).foregroundStyle(Cosmos.ink)
@@ -321,7 +341,8 @@ struct BoardView: View {
                 .background(Cosmos.color(ThemeTokens.Color.anytime), in: Capsule())
                 .accessibilityAddTraits(.isHeader)
             ForEach(Array(ideas.enumerated()), id: \.element.id) { index, idea in
-                ideaCard(idea, index: offset + index).id(idea.id)
+                let name = idea.projectID.flatMap { names[$0] } ?? "未归类"
+                ideaCard(idea, index: offset + index, projectName: scope == .all ? name : nil).id(idea.id)
             }
         }
     }
@@ -343,7 +364,7 @@ struct BoardView: View {
             }
             .scrollIndicators(.hidden)
             .accessibilityIdentifier("home-all-projects")
-            .onChange(of: scope) { _, value in
+            .onChange(of: scope, initial: true) { _, value in
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
                     proxy.scrollTo(value, anchor: value == .all ? .leading : .center)
                 }
@@ -383,7 +404,7 @@ struct BoardView: View {
         let targeted = homeDropProject == project.id
         let open = {
             homeReveal = nil
-            path.append(.project(project.id))
+            selectScope(.project(project.id))
         }
         return HStack(spacing: 4) {
             tabTitle(project.name, selected: targeted || scope.projectID == project.id)
@@ -490,7 +511,7 @@ struct BoardView: View {
     }
 
     /// 左右滑只露出操作，松手后仍需点按。普通点击打开原编辑页。
-    private func ideaCard(_ idea: IdeaRecord, index: Int) -> some View {
+    private func ideaCard(_ idea: IdeaRecord, index: Int, projectName: String?) -> some View {
         let number = String(format: "%02d", index + 1)
         return ProjectSwipeRow(
             id: idea.id, reveal: $homeReveal,
@@ -507,7 +528,7 @@ struct BoardView: View {
                 if homeReveal != nil { homeReveal = nil }
                 else { openIdea(idea.id) }
             } label: {
-                IdeaSummary(idea: idea, index: index)
+                IdeaSummary(idea: idea, index: index, numbered: true, project: projectName)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("第\(number)条，\(idea.text)")
@@ -531,18 +552,13 @@ struct BoardView: View {
         return homeCapture
     }
 
-    private var writingPlaceholder: String {
-        if let id = scope.projectID, let project = repository.projects.first(where: { $0.id == id }) {
-            return "在「\(project.name)」里记一个念头…"
-        }
-        return appearance.placeholder
-    }
-
     private func selectScope(_ target: IdeaScope) {
         guard writingCapture?.isCapturing != true else { return }
         homeReveal = nil
         homeCardMenu = nil
         if target.projectID != scope.projectID {
+            homeInputFocused = false
+            homeDockExpanded = false
             restoreVoice(in: target.projectID)
         }
         scope = target
@@ -652,7 +668,6 @@ struct BoardView: View {
                 let count = repository.allActiveIdeas.prefix { Calendar.current.isDateInToday($0.createdAt) }.filter { $0.entryKind == .idea }.count
                 show(appearance.phrase(.savedIdea, savedCount: count, changed: true))
             }
-            else if path.isEmpty && scope.projectID == projectID { revealHomeSave(idea.id) }
             else { lastProjectSave = idea.id }
         }
         if scenePhase != .active { capture.sceneInactive(background: scenePhase == .background) }
@@ -667,13 +682,22 @@ struct BoardView: View {
         lastHomeSave = id
     }
 
+    /// 从搜索或项目管理返回同一个首页，避免切换目标后唤起上一个项目的键盘。
+    private func openProject(_ id: UUID) {
+        guard repository.projects.contains(where: { $0.id == id }) else { return }
+        restoreHomeKeyboardAfterSearch = false
+        path.removeAll()
+        page = .ideas
+        selectScope(.project(id))
+    }
+
     /// 新建、项目导航和本机设置沿用原入口。
     private func handleMenu(_ action: LocalMenuAction) {
         showsMenu = false
         switch action {
         case .close: break
         case .editProject(let id): route = .project(id)
-        case .openProject(let id): path.append(.project(id))
+        case .openProject(let id): openProject(id)
         case .settings: path.append(.settings)
         case .trash: path.append(.trash)
         case .newProject: route = .project(nil)
@@ -755,7 +779,7 @@ struct BoardView: View {
         try repository.deleteProject(request)
         let id = request.project.id
         drafts.removeValue(forKey: id)
-        if path.last == .project(id) { path.removeLast() }
+        if scope.projectID == id { selectScope(.all) }
     }
 
     /// 保留原有的系统文件选择器和本机数据格式。
@@ -835,12 +859,7 @@ struct Notice {
 }
 
 private enum BoardDestination: Hashable {
-    case project(UUID), trash, search, settings
-
-    var projectID: UUID? {
-        if case .project(let id) = self { return id }
-        return nil
-    }
+    case trash, search, settings
 }
 
 private enum BoardRoute: Identifiable {
