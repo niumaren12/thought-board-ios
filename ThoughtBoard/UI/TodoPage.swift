@@ -164,8 +164,18 @@ struct TodoPage: View {
     }
 
     @ViewBuilder private func group(_ slot: DaySlot, items: [IdeaRecord]) -> some View {
-        Text("\(slot.label) · \(items.count)").font(.subheadline)
-            .padding(.horizontal, 12).frame(minHeight: 30).background(slot.tint, in: Capsule())
+        HStack {
+            Text("\(slot.label) · \(items.count)").font(.subheadline)
+                .padding(.horizontal, 12).frame(minHeight: 30).background(slot.tint, in: Capsule())
+            Spacer()
+            Button { schedule(TodoRequest([], day: day, slot: slot)) } label: {
+                Image(systemName: "plus").font(.system(size: 17, weight: .medium))
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("添加\(slot.label)待办")
+            .accessibilityIdentifier("todo-add-\(slot.rawValue)")
+        }
         if items.isEmpty {
             Button { schedule(TodoRequest([], day: day, slot: slot)) } label: {
                 Text(slot == .evening ? "以你喜欢的方式结束一天" : "安排一件\(slot.label)的事")
@@ -272,6 +282,7 @@ struct TodoSheet: View {
                                     .foregroundStyle(plan.slot == slot ? Color.white : Cosmos.ink)
                                     .background(plan.slot == slot ? Cosmos.ink : slot.tint, in: Capsule())
                             }.accessibilityAddTraits(plan.slot == slot ? .isSelected : [])
+                            .accessibilityIdentifier("todo-slot-\(slot.rawValue)")
                         }
                     }
                 }

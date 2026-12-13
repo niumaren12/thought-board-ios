@@ -261,6 +261,54 @@ final class ThoughtBoardUITests: XCTestCase {
 
 
     /// 实际从首页打开编辑器，转换后切到待办并完成，重开后仍保留在折叠组。
+    func testSlotAddUsesSelectedDayAndWorksWhenPopulated() {
+        continueAfterFailure = false
+        let app = launchList(sample: "home-notes")
+        let tab = app.buttons["tab-todos"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 8))
+        tab.tap()
+        let start = app.buttons["todo-week-0"]
+        XCTAssertTrue(start.waitForExistence(timeout: 6))
+        let other = start.label.hasPrefix("今天") ? app.buttons["todo-week-1"] : start
+        other.tap()
+        for slot in ["anytime", "morning", "afternoon", "evening"] {
+            let button = app.buttons["todo-add-" + slot]
+            XCTAssertTrue(button.waitForExistence(timeout: 4))
+            if !button.isHittable { app.swipeUp() }
+            button.tap()
+            let selected = app.buttons["todo-slot-" + slot]
+            XCTAssertTrue(selected.waitForExistence(timeout: 5))
+            XCTAssertTrue(selected.isSelected)
+            if slot != "evening" {
+                app.buttons["取消"].tap()
+            } else {
+                let input = app.textFields["todo-text"]
+                input.tap()
+                input.typeText("Night")
+                // 等待输入法提交和键盘引起的弹层布局变化完成。
+                let committed = expectation(for: NSPredicate(format: "value == %@", "Night"), evaluatedWith: input)
+                wait(for: [committed], timeout: 5)
+                let save = app.buttons["todo-save"]
+                if !save.isHittable { app.swipeUp() }
+                XCTAssertTrue(save.wait(for: \.isHittable, toEqual: true, timeout: 5))
+                save.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                XCTAssertTrue(save.waitForNonExistence(timeout: 6))
+            }
+        }
+        let row = app.buttons["todo-row"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 6))
+        XCTAssertTrue(row.label.contains("Night"))
+        capture("P52-时段加号", in: app)
+        app.buttons["todo-add-evening"].tap()
+        let selected = app.buttons["todo-slot-evening"]
+        XCTAssertTrue(selected.waitForExistence(timeout: 5))
+        XCTAssertTrue(selected.isSelected)
+        app.buttons["取消"].tap()
+        if !app.buttons["todo-today"].isHittable { app.swipeDown() }
+        app.buttons["todo-today"].tap()
+        XCTAssertTrue(row.waitForNonExistence(timeout: 6))
+    }
+
     func testTodoFromIdeaCompletesAndReopens() {
         continueAfterFailure = false
         let app = launchList(sample: "home-notes")
