@@ -1,6 +1,155 @@
 import XCTest
 
 final class ThoughtBoardUITests: XCTestCase {
+    /// 长按旧念头进入多选，切换范围后只操作当前组，批量归类和删除均能整批撤销。
+    func testOrganizeFiltersMoveDeleteAndUndo() {
+        continueAfterFailure = false
+        let app = launchList(sample: "organize")
+        let tab = app.buttons["tab-organize"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 8))
+        tab.tap()
+        let count = app.descendants(matching: .any)["organize-count"]
+        XCTAssertTrue(count.wait(for: \.label, toEqual: "8 条待整理", timeout: 6))
+        XCTAssertTrue(app.buttons.matching(identifier: "organize-old").firstMatch.label.contains("放了 12 天"))
+        capture("P2-整理首页", in: app)
+        app.buttons.matching(identifier: "organize-old").firstMatch.press(forDuration: 0.8)
+        let selected = app.staticTexts["organize-selected"]
+        XCTAssertTrue(selected.wait(for: \.label, toEqual: "已选 1 条", timeout: 6))
+        app.buttons["今天 · 2"].tap()
+        XCTAssertFalse(app.buttons["organize-trash"].isEnabled)
+        app.buttons["organize-all"].tap()
+        XCTAssertEqual(selected.label, "已选 2 条")
+        app.buttons["organize-move"].tap()
+        let project = app.buttons.matching(identifier: "classify-project").firstMatch
+        XCTAssertTrue(project.waitForExistence(timeout: 5))
+        project.tap()
+        XCTAssertTrue(count.wait(for: \.label, toEqual: "6 条待整理", timeout: 6))
+        app.buttons["撤销"].tap()
+        XCTAssertTrue(count.wait(for: \.label, toEqual: "8 条待整理", timeout: 6))
+        app.buttons["organize-batch"].tap()
+        app.buttons["放了很久 · 3"].tap()
+        app.buttons["organize-all"].tap()
+        XCTAssertEqual(selected.label, "已选 3 条")
+        capture("P2-多选", in: app)
+        app.buttons["organize-trash"].tap()
+        XCTAssertTrue(count.wait(for: \.label, toEqual: "5 条待整理", timeout: 5))
+        app.buttons["撤销"].tap()
+        XCTAssertTrue(count.wait(for: \.label, toEqual: "8 条待整理", timeout: 5))
+    }
+
+    /// 撤销提示不跨启动，但移入回收站的念头可以在原库逐条恢复。
+    func testOrganizeTrashRestoresUnassignedAfterRelaunch() {
+        continueAfterFailure = false
+        let app = launchList(sample: "home-notes")
+        let tab = app.buttons["tab-organize"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 8))
+        tab.tap()
+        app.buttons["organize-batch"].tap()
+        app.buttons["organize-all"].tap()
+        app.buttons["organize-trash"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["organize-count"].wait(for: \.label, toEqual: "0 条待整理", timeout: 6))
+        app.terminate()
+        app.launch()
+        let menu = app.buttons["home-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 8))
+        menu.tap()
+        app.buttons["menu-trash"].tap()
+        let rows = app.buttons.matching(identifier: "trash-restore-idea")
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 6))
+        XCTAssertEqual(rows.count, 4)
+        XCTAssertFalse(app.buttons["trash-actions"].exists)
+        capture("P2-回收站恢复", in: app)
+        rows.firstMatch.tap()
+        XCTAssertEqual(rows.count, 3)
+        app.buttons["trash-back"].tap()
+        tab.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["organize-count"].wait(for: \.label, toEqual: "1 条待整理", timeout: 6))
+    }
+
+    /// 注入一次真实的保存失败，选中的念头仍可重试，取消后所有内容都在。
+    func testOrganizeFailedSavePreservesSelectionAndRows() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_STORE"] = UUID().uuidString
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_SAMPLE"] = "home-notes"
+        app.launchEnvironment["THOUGHT_BOARD_UI_TEST_BATCH_SAVE_FAILURE"] = "1"
+        app.launch()
+        let tab = app.buttons["tab-organize"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 8))
+        tab.tap()
+        app.buttons["organize-batch"].tap()
+        app.buttons["organize-all"].tap()
+        app.buttons["organize-trash"].tap()
+        XCTAssertTrue(app.staticTexts["没能保存，请再试一次。"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["organize-selected"].label, "已选 4 条")
+        XCTAssertEqual(app.buttons.matching(identifier: "organize-row").count, 4)
+        app.buttons["organize-cancel"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["organize-count"].wait(for: \.label, toEqual: "4 条待整理", timeout: 5))
+    }
+
+    /// 普通切换不录音。键盘草稿只驻留本进程，返回首页后应完整可见。
+    func testOrganizeTabsPreserveTypedDraft() {
+        continueAfterFailure = false
+        let app = launchList(sample: "home-notes", voice: true)
+        let input = app.textViews["idea-input"]
+        let tab = app.buttons["tab-organize"]
+        let listening = app.staticTexts["voice-quick-status"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 8))
+        capture("P2-念头首页", in: app)
+        tab.tap()
+        app.buttons["tab-ideas"].tap()
+        XCTAssertFalse(listening.exists)
+        input.tap()
+        input.typeText("keep my draft")
+        // typeText 切换输入法时会短暂收起键盘。等软件键盘实际进入屏幕后，再把它拖到底部。
+        let keyboard = app.keyboards.firstMatch
+        let raised = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard keyboard.exists else { return false }
+            let top = keyboard.frame.minY
+            return top < app.frame.maxY - 100 && input.frame.maxY <= top
+        }, object: nil)
+        if XCTWaiter.wait(for: [raised], timeout: 6) == .completed {
+            let start = app.scrollViews["home-ideas"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.94))
+            start.press(forDuration: 0.05, thenDragTo: end)
+        }
+        XCTAssertTrue(tab.waitForExistence(timeout: 6))
+        tab.tap()
+        app.buttons["organize-batch"].tap()
+        app.buttons.matching(identifier: "organize-row").firstMatch.tap()
+        app.buttons["organize-cancel"].tap()
+        app.buttons["tab-ideas"].tap()
+        XCTAssertTrue(waitForQuickText("keep my draft", in: input))
+        XCTAssertFalse(listening.exists)
+    }
+
+    /// XCUIApplication.open 可能重启进程。先用明确的语音入口生成可跨进程恢复的草稿。
+    func testOrganizeQuickCaptureRestoresPreviousVoiceDraft() throws {
+        continueAfterFailure = false
+        let app = launchList(sample: "home-notes", voice: true)
+        let url = try XCTUnwrap(URL(string: "thoughtboard://capture?mode=voice"))
+        let text = "今天去超市回来买杯咖啡"
+        let transcript = app.staticTexts["voice-transcript"]
+        let listening = app.staticTexts["voice-quick-status"]
+        let input = app.textViews["idea-input"]
+        let tab = app.buttons["tab-organize"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 8))
+        app.open(url)
+        XCTAssertTrue(transcript.wait(for: \.label, toEqual: text, timeout: 8))
+        app.buttons["voice-quick-stop"].tap()
+        XCTAssertTrue(waitForQuickText(text, in: input))
+        XCTAssertTrue(tab.waitForExistence(timeout: 6))
+        tab.tap()
+        app.buttons["organize-batch"].tap()
+        app.buttons.matching(identifier: "organize-row").firstMatch.tap()
+        app.open(url)
+        XCTAssertTrue(listening.waitForExistence(timeout: 6))
+        XCTAssertTrue(transcript.wait(for: \.label, toEqual: text + text, timeout: 8))
+        app.buttons["voice-quick-cancel"].tap()
+        XCTAssertTrue(waitForQuickText(text, in: input))
+        XCTAssertFalse(listening.exists)
+    }
+
 
     /// 从长列表第二屏发送两条念头，当前页自动显示新念头，第二条在第一条上面。
     func testNewIdeasAppearAtTopWithoutScrollingAfterSave() {

@@ -630,7 +630,7 @@ struct LocalMenuDrawer: View {
     }
 }
 
-/// 回收站只显示已删除项目，恢复与彻底删除复用轻字滑动。
+/// 未归类念头可以逐条恢复。项目内删除的念头仍在所属项目中管理。
 struct ProjectTrash: View {
     let repository: BoardRepository
     @Environment(\.dismiss) private var dismiss
@@ -668,14 +668,15 @@ struct ProjectTrash: View {
 
     var body: some View {
         let projects = repository.deletedProjects
+        let ideas = repository.deletedIdeas(in: nil)
         let counts = Dictionary(grouping: repository.ideas, by: \.projectID)
         VStack(spacing: 0) {
-            header(hasProjects: !projects.isEmpty)
+            header(hasProjects: !projects.isEmpty, hasIdeas: !ideas.isEmpty)
             Text(hint).font(.subheadline).foregroundStyle(Cosmos.color(ThemeTokens.Color.secondaryText))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 22).padding(.bottom, 14)
                 .task { hint = appearance.phrase(.trash) }
-            if projects.isEmpty {
+            if projects.isEmpty && ideas.isEmpty {
                 Text("回收站是空的")
                     .font(CosmosType.font(15))
                     .foregroundStyle(Cosmos.secondary)
@@ -686,6 +687,9 @@ struct ProjectTrash: View {
                     LazyVStack(spacing: 10) {
                         ForEach(projects) { project in
                             projectRow(project, count: counts[project.id]?.count ?? 0)
+                        }
+                        ForEach(ideas) { idea in
+                            ideaRow(idea)
                         }
                     }
                 }
@@ -716,7 +720,7 @@ struct ProjectTrash: View {
     }
 
     /// 保留原有的逐项恢复和清空确认，只处理已删除的项目。
-    private func header(hasProjects: Bool) -> some View {
+    private func header(hasProjects: Bool, hasIdeas: Bool) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 RoundControl(icon: "chevron.left", label: "返回") { dismiss() }
@@ -724,7 +728,7 @@ struct ProjectTrash: View {
                 Spacer()
                 if hasProjects {
                     Menu {
-                        Button("清空回收站", role: .destructive) {
+                        Button(hasIdeas ? "清空已删除项目" : "清空回收站", role: .destructive) {
                             reveal = nil
                             confirmation = .all
                         }
@@ -742,12 +746,49 @@ struct ProjectTrash: View {
             Text("回收站")
                 .font(.largeTitle.bold()).foregroundStyle(Cosmos.ink)
                 .accessibilityAddTraits(.isHeader)
-                .accessibilityLabel("项目回收站")
+                .accessibilityLabel(hasIdeas ? "回收站" : "项目回收站")
                 .accessibilityIdentifier("trash-title")
         }
         .padding(.top, 6)
         .padding(.horizontal, 22)
         .padding(.bottom, 8)
+    }
+
+    /// 即使五秒撤销窗口已经过去，也可以找回未归类念头。本行不提供永久删除。
+    private func ideaRow(_ idea: IdeaRecord) -> some View {
+        let date = idea.deletedAt?.formatted(.dateTime.month().day().locale(Locale(identifier: "zh_CN"))) ?? ""
+        return HStack(spacing: 12) {
+            Image(systemName: "bubble.left")
+                .frame(width: 32, height: 32)
+                .background(Cosmos.color(appearance.palette.colors.tints[1]), in: Circle())
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(idea.text).font(.subheadline.weight(.medium))
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                Text("\(date)删除 · 念头").font(.caption).foregroundStyle(Cosmos.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                reveal = nil
+                apply { try repository.restoreIdea(idea.id) }
+            } label: {
+                restoreLabel
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("恢复念头\(idea.text)")
+            .accessibilityIdentifier("trash-restore-idea")
+        }
+        .foregroundStyle(Cosmos.ink)
+        .padding(.horizontal, 14).padding(.vertical, 4)
+        .background(.white, in: RoundedRectangle(cornerRadius: 16))
+        .shadow(color: .black.opacity(0.05), radius: 3, y: 1)
+    }
+
+    private var restoreLabel: some View {
+        Text("恢复").font(.footnote)
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(Cosmos.color(ThemeTokens.Color.selectedCard), in: Capsule())
+            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
     }
 
     /// 摘要包括项目内的全部念头，点行只收回已露出的操作。
@@ -788,10 +829,7 @@ struct ProjectTrash: View {
                     reveal = nil
                     apply { try repository.restoreProject(project.id) }
                 } label: {
-                    Text("恢复").font(.footnote)
-                        .padding(.horizontal, 12).padding(.vertical, 8)
-                        .background(Cosmos.color(ThemeTokens.Color.selectedCard), in: Capsule())
-                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    restoreLabel
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("恢复项目\(project.name)")

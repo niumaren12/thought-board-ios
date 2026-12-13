@@ -4,6 +4,110 @@ import XCTest
 @testable import ThoughtBoard
 
 final class BoardRepositoryTests: XCTestCase {
+    /// 七天整仍不算很久。当地午夜、已删除和已归类记录各有明确边界。
+    func testOrganizationFiltersByLocalDayAndStrictAge() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 8 * 3600))
+        let midnight: TimeInterval = 10 * 86400 - 8 * 3600
+        let now = midnight + 3600
+        let aged = fixtureIdea(1, created: now - 7 * 86400 - 1)
+        let boundary = fixtureIdea(2, created: now - 7 * 86400)
+        let today = fixtureIdea(3, created: midnight)
+        let yesterday = fixtureIdea(4, created: midnight - 1)
+        let list = OrganizationList(ideas: [today, yesterday, boundary, aged,
+            fixtureIdea(5, created: midnight, deleted: now), fixtureIdea(6, created: 0, project: UUID())],
+            now: Date(timeIntervalSince1970: now), calendar: calendar)
+        XCTAssertEqual(list[.all], [today, yesterday, boundary, aged])
+        XCTAssertEqual(list[.today], [today])
+        XCTAssertEqual(list[.old], [aged])
+    }
+
+    /// 批量移动保留屏幕顺序，越过删除槽位。重开后撤销还原原来的空序号、语音和项目时间。
+    @MainActor
+    func testOrganizationMoveAppendsInDisplayOrderAndUndoesAsOneSave() throws {
+        let container = try BoardRepository.makeContainer(inMemory: true)
+        let context = ModelContext(container)
+        let project = StoredProject(name: "读书", colorToken: "sage", now: .distantPast)
+        let legacy = fixtureIdea(1, created: 1)
+        let existing = fixtureIdea(2, created: 2, rank: 2, project: project.id)
+        let deleted = fixtureIdea(3, created: 3, rank: 7, deleted: 4, project: project.id)
+        context.insert(project)
+        for record in [legacy, existing, deleted] { context.insert(StoredIdea(record)) }
+        try context.save()
+        var saves = 0
+        let store = try BoardRepository(container: container) { try $0.save(); saves += 1 }
+        let voice = try store.createIdea(text: "语音", source: .speech, projectID: nil)
+        let before = store.syncSnapshot
+        saves = 0
+        let undo = try store.organize([legacy, voice], action: .move(project.id))
+        XCTAssertEqual(saves, 1)
+        let reopened = try BoardRepository(container: container)
+        let moved = reopened.activeIdeas(in: project.id)
+        XCTAssertEqual(moved.map(\.id), [existing.id, voice.id, legacy.id])
+        XCTAssertEqual(moved.map(\.sortIndex), [2, 8, 9])
+        XCTAssertEqual(moved[1].originalText, voice.originalText)
+        XCTAssertEqual(reopened.deletedIdeas(in: project.id), [deleted])
+        try store.reload()
+        try store.undoOrganization(undo)
+        XCTAssertEqual(saves, 2)
+        try reopened.reload()
+        XCTAssertEqual(reopened.syncSnapshot, before)
+        XCTAssertThrowsError(try store.undoOrganization(undo))
+    }
+
+    /// 过期、重复的选择，以及一批中任一条被手动恢复，都不允许部分写入。
+    @MainActor
+    func testOrganizationTrashRejectsStaleRowsAndRestoresEntireBatch() throws {
+        let store = try BoardRepository(container: BoardRepository.makeContainer(inMemory: true))
+        let a = try store.createIdea(text: "一", source: .typed, projectID: nil)
+        let b = try store.createIdea(text: "二", source: .speech, projectID: nil)
+        let before = store.syncSnapshot
+        XCTAssertThrowsError(try store.organize([a, a], action: .trash))
+        let undo = try store.organize([a, b], action: .trash)
+        XCTAssertTrue(store.activeIdeas(in: nil).isEmpty)
+        XCTAssertEqual(store.ideas.compactMap(\.deletedAt).count, 2)
+        try store.undoOrganization(undo)
+        XCTAssertEqual(store.syncSnapshot, before)
+        let again = try store.organize([a, b], action: .trash)
+        try store.restoreIdea(b.id)
+        let after = store.syncSnapshot
+        XCTAssertThrowsError(try store.undoOrganization(again))
+        XCTAssertThrowsError(try store.organize([a, b], action: .trash))
+        XCTAssertEqual(store.syncSnapshot, after)
+    }
+
+    /// 保存失败和撤销保存失败都保留本地与重开后的完整快照。
+    @MainActor
+    func testOrganizationSaveAndUndoRollback() throws {
+        let container = try BoardRepository.makeContainer(inMemory: true)
+        var fail = false
+        let store = try BoardRepository(container: container) { context in
+            if fail { throw CocoaError(.fileWriteUnknown) }
+            try context.save()
+        }
+        let project = try store.createProject(name: "整理", colorToken: "sage")
+        let a = try store.createIdea(text: "一", source: .typed, projectID: nil)
+        let b = try store.createIdea(text: "二", source: .typed, projectID: nil)
+        let before = store.syncSnapshot
+        let revision = store.contentRevision
+        fail = true
+        for action in [BoardRepository.OrganizationAction.move(project.id), .trash] {
+            XCTAssertThrowsError(try store.organize([a, b], action: action)) {
+                XCTAssertEqual($0 as? BoardRepositoryError, .saveFailed)
+            }
+            XCTAssertEqual(store.contentRevision, revision)
+            XCTAssertEqual(store.syncSnapshot, before)
+            XCTAssertEqual(try BoardRepository(container: container).syncSnapshot, before)
+        }
+        fail = false
+        let undo = try store.organize([a, b], action: .move(project.id))
+        let moved = store.syncSnapshot
+        fail = true
+        XCTAssertThrowsError(try store.undoOrganization(undo))
+        XCTAssertEqual(store.syncSnapshot, moved)
+        XCTAssertEqual(try BoardRepository(container: container).syncSnapshot, moved)
+    }
+
     /// 中文匹配正文，并以创建时间倒序返回项目与首页的结果。
     @MainActor
     func testSearchIdeasMatchesChineseAndLimitsInNewestFirstOrder() throws {

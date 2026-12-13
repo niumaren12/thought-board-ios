@@ -76,9 +76,25 @@ struct ThoughtBoardApp: App {
             }
             if let sample = ProcessInfo.processInfo.environment["THOUGHT_BOARD_UI_TEST_SAMPLE"],
                ["1", "locked-review", "single-note", "long-project", "project-list", "editor-layout",
-                "home-notes", "home-long", "home-many-projects"].contains(sample), testStoreURL != nil,
+                "home-notes", "home-long", "home-many-projects", "organize"].contains(sample), testStoreURL != nil,
                opened.ideas.isEmpty, opened.projects.isEmpty {
                 try loadScreenshotSample(into: opened, sample: sample)
+                if sample == "organize" {
+                    // 仅隔离模拟器补入跨日期样本，正式创建路径始终使用真实时间。
+                    let context = ModelContext(container)
+                    let notes = ["周末给阳台绿植换盆", "想新项目的名字", "问房东热水器保修期",
+                                 "给妈妈挑生日礼物", "重读习惯那一章做笔记", "把旧手机里的照片备份",
+                                 "周五和老陈约咖啡", "试试早起半小时"]
+                    let now = Date.now
+                    for (index, days) in [0, 0, 1, 2, 4, 8, 9, 12].enumerated() {
+                        let date = now.addingTimeInterval(-Double(days) * 86400)
+                        context.insert(StoredIdea(IdeaRecord(id: UUID(), text: notes[index], originalText: nil,
+                            source: .typed, projectID: nil, deletedAt: nil, createdAt: date, updatedAt: date,
+                            sortIndex: index - 10)))
+                    }
+                    try context.save()
+                    try opened.reload()
+                }
             }
             #else
             let opened = try BoardRepository(container: container)

@@ -5,6 +5,33 @@ import XCTest
 
 @MainActor
 final class BoardSyncTests: XCTestCase {
+    /// 手机批量归类和 Mac 改正文可合并。撤销不能覆盖已同步的编辑；软删除和撤销可往返。
+    func testOrganizationSyncRetainsMacEditAndRefusesStaleUndo() throws {
+        let phone = try repository()
+        let mac = try repository()
+        let project = try phone.createProject(name: "书房", colorToken: "sage")
+        let a = try phone.createIdea(text: "一", source: .typed, projectID: nil)
+        let b = try phone.createIdea(text: "二", source: .typed, projectID: nil)
+        let c = try phone.createIdea(text: "三", source: .typed, projectID: nil)
+        let d = try phone.createIdea(text: "四", source: .typed, projectID: nil)
+        try exchange(phone, mac)
+        let undo = try phone.organize([a, b], action: .move(project.id))
+        try mac.updateIdea(a.id, text: "Mac 续写", projectID: nil)
+        try exchange(phone, mac)
+        XCTAssertEqual(mac.activeIdeas(in: project.id).map(\.text), ["二", "Mac 续写"])
+        XCTAssertThrowsError(try phone.undoOrganization(undo))
+        XCTAssertEqual(phone.syncSnapshot, mac.syncSnapshot)
+        let deletion = try phone.organize([c, d], action: .trash)
+        try exchange(phone, mac)
+        XCTAssertTrue(mac.activeIdeas(in: nil).isEmpty)
+        try phone.undoOrganization(deletion)
+        try exchange(phone, mac)
+        XCTAssertEqual(mac.activeIdeas(in: nil), [d, c])
+        XCTAssertEqual(phone.syncSnapshot, mac.syncSnapshot)
+        XCTAssertTrue(try phone.syncJournal(host: false).conflicts.isEmpty)
+        XCTAssertTrue(try mac.syncJournal(host: true).conflicts.isEmpty)
+    }
+
     /// 跳过网络验证双向提交，沿用念头原始 ID、语音来源、顺序和归属。
     func testSeedAndRoundTripWithOriginalIdentity() throws {
         let phone = try repository()

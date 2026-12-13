@@ -25,9 +25,11 @@ struct BoardView: View {
     @State private var homeCapture: VoiceCaptureState?
     @State private var homeDockExpanded = false
     @State private var homeInputFocused = false
+    @State private var keyboardVisible = false
     @State private var restoreHomeKeyboardAfterSearch = false
     @State private var greetingHeight: CGFloat = 0
     @State private var unassignedOnly = false
+    @State private var organizing = false
     @State private var appearance = BoardAppearance()
     @ScaledMetric(relativeTo: .title) private var tabSize: CGFloat = 28
     @ScaledMetric private var groupSize: CGFloat = 13
@@ -69,6 +71,13 @@ struct BoardView: View {
                 }
         }
         .modifier(VoiceCaptureLifecycle(capture: voice))
+        // 交互式收起键盘后，编辑器仍可能是第一响应者。底栏跟随键盘，不跟随焦点。
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            keyboardVisible = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            keyboardVisible = false
+        }
         .task { restoreVoice(in: path.last?.projectID) }
         .onChange(of: quickCapture.pending?.id, initial: true) { _, _ in openQuickCaptureIfReady() }
         .onChange(of: scenePhase) { _, _ in openQuickCaptureIfReady() }
@@ -144,6 +153,43 @@ struct BoardView: View {
     }
 
     private var home: some View {
+        Group {
+            if organizing {
+                OrganizeView(repository: repository, notice: notice, onNotice: show,
+                             openMenu: openMenu, returnHome: { organizing = false })
+            } else {
+                writingHome
+            }
+        }
+        .background(appearance.background.ignoresSafeArea())
+        .allowsHitTesting(!showsMenu && homeCapture?.isQuickCapture != true)
+        .accessibilityHidden(showsMenu || homeCapture?.isQuickCapture == true)
+        .overlay {
+            if showsMenu {
+                if managesProjects {
+                    menuDrawer
+                } else {
+                    BoardMenu(projectTrashCount: repository.deletedProjects.count,
+                              ideaTrashCount: repository.deletedIdeas(in: nil).count, sync: sync,
+                              manage: { managesProjects = true }, action: handleMenu)
+                }
+            }
+        }
+        .overlay {
+            if let homeCapture, homeCapture.isQuickCapture {
+                ListeningPage(capture: homeCapture)
+            }
+        }
+        .toolbar(.hidden, for: .navigationBar)
+        .onAppear {
+            guard path.isEmpty, restoreHomeKeyboardAfterSearch else { return }
+            restoreHomeKeyboardAfterSearch = false
+            homeCapture?.requestKeyboard()
+        }
+    }
+
+    /// 输入时继续让输入条紧贴键盘；切换标签只换页面，保留原来的录音状态和草稿对象。
+    private var writingHome: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Text(appearance.date.formatted(.dateTime.month().day().weekday(.wide).locale(Locale(identifier: "zh_CN"))))
@@ -191,6 +237,15 @@ struct BoardView: View {
                     }
                 }
             }
+            if !keyboardVisible {
+                BoardTabs(organizing: false) {
+                    homeCardMenu = nil
+                    homeReveal = nil
+                    homeInputFocused = false
+                    organizing = true
+                }
+                .disabled(homeCapture?.isCapturing == true)
+            }
         }
         .overlay(alignment: .leading) { menuSwipeSurface.frame(width: 18).accessibilityHidden(true) }
         .background(appearance.background.ignoresSafeArea())
@@ -201,29 +256,6 @@ struct BoardView: View {
                     homeCardActions(project, card: geometry[anchor], viewport: geometry.size)
                 }
             }
-        }
-        .allowsHitTesting(!showsMenu && homeCapture?.isQuickCapture != true)
-        .accessibilityHidden(showsMenu || homeCapture?.isQuickCapture == true)
-        .overlay {
-            if showsMenu {
-                if managesProjects {
-                    menuDrawer
-                } else {
-                    BoardMenu(projectTrashCount: repository.deletedProjects.count, sync: sync,
-                              manage: { managesProjects = true }, action: handleMenu)
-                }
-            }
-        }
-        .overlay {
-            if let homeCapture, homeCapture.isQuickCapture {
-                ListeningPage(capture: homeCapture)
-            }
-        }
-        .toolbar(.hidden, for: .navigationBar)
-        .onAppear {
-            guard path.isEmpty, restoreHomeKeyboardAfterSearch else { return }
-            restoreHomeKeyboardAfterSearch = false
-            homeCapture?.requestKeyboard()
         }
     }
 
@@ -546,6 +578,7 @@ struct BoardView: View {
         homeCardMenu = nil
         homeReveal = nil
         restoreHomeKeyboardAfterSearch = false
+        organizing = false
         path.removeAll()
         restoreVoice(in: nil)
         guard let homeCapture else { return }

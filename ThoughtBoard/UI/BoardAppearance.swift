@@ -39,9 +39,12 @@ final class BoardAppearance {
         placeholder = phrase(.composerPlaceholder)
     }
 
-    func phrase(_ scene: PhraseBook.Scene, savedCount: Int? = nil, changed: Bool = false) -> String {
+    func phrase(_ scene: PhraseBook.Scene, savedCount: Int? = nil, unfiled: Int? = nil,
+                changed: Bool = false) -> String {
         var context = PhraseBook.Context(date: date)
         context.todayIdeaCount = savedCount
+        context.unfiledCount = unfiled
+        context.isEmpty = unfiled.map { $0 == 0 }
         return presentation.text(scene: scene, context: context, enabled: playful, stateChanged: changed)
     }
 }
@@ -51,6 +54,8 @@ struct IdeaSummary: View {
     let idea: IdeaRecord
     let index: Int
     var project: String?
+    var detail: String?
+    var selected: Bool?
     @Environment(BoardAppearance.self) private var appearance
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric private var titleSize: CGFloat = 15
@@ -68,19 +73,24 @@ struct IdeaSummary: View {
                 Text(idea.text)
                     .font(.system(size: titleSize, weight: .medium))
                     .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
-                Text(metadata)
+                Text(detail ?? metadata)
                     .font(.system(size: captionSize))
-                    .foregroundStyle(Cosmos.color(ThemeTokens.Color.tertiaryText))
+                    .foregroundStyle(Cosmos.color(selected == true ? ThemeTokens.Color.secondaryText : ThemeTokens.Color.tertiaryText))
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .multilineTextAlignment(.leading)
+            if let selected {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 24)).accessibilityHidden(true)
+            }
         }
         .foregroundStyle(Cosmos.color(ThemeTokens.Color.mainText))
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
         .frame(minHeight: ThemeTokens.Layout.cardHeight)
-        .background(.white, in: RoundedRectangle(cornerRadius: ThemeTokens.Layout.cardCornerRadius))
+        .background(selected == true ? Cosmos.color(ThemeTokens.Color.selectedCard) : .white,
+                    in: RoundedRectangle(cornerRadius: ThemeTokens.Layout.cardCornerRadius))
         .shadow(color: .black.opacity(0.05), radius: 3, y: 1)
         .contentShape(Rectangle())
     }

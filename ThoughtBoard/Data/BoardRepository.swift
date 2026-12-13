@@ -250,7 +250,11 @@ final class BoardRepository {
 
     /// 移入与旧版恢复仍追加，尾部编号也要越过未编号的旧槽位。
     private func nextSortIndex(in projectID: UUID) -> Int {
-        max(-1, ideas.lazy.filter { $0.projectID == projectID }.compactMap(\.sortIndex).max() ?? -1) + 1
+        lastSortIndex(in: projectID) + 1
+    }
+
+    private func lastSortIndex(in projectID: UUID) -> Int {
+        max(-1, ideas.lazy.filter { $0.projectID == projectID }.compactMap(\.sortIndex).max() ?? -1)
     }
 
     /// 只为新记录分配槽位，包含已删除的槽位，避免重排旧记录或占用其恢复位置。
@@ -318,7 +322,7 @@ final class BoardRepository {
     }
 
     /// 已删除念头按删除时间倒序，时间相同时以标识稳定排序。
-    func deletedIdeas(in projectID: UUID) -> [IdeaRecord] {
+    func deletedIdeas(in projectID: UUID?) -> [IdeaRecord] {
         ideas.filter { $0.projectID == projectID && $0.deletedAt != nil }.sorted {
             Self.newestFirst($0.deletedAt ?? $0.createdAt, $0.id, $1.deletedAt ?? $1.createdAt, $1.id)
         }
@@ -399,6 +403,83 @@ final class BoardRepository {
             if project.updatedAt == undo.after.updatedAt { project.updatedAt = undo.previousProjectActivity }
         }
         return true
+    }
+
+    enum OrganizationAction {
+        case move(UUID), trash
+    }
+
+    /// 只在撤销窗口内保留内存快照，不写入数据库或同步协议。
+    struct OrganizationUndo {
+        fileprivate let before: [IdeaRecord]
+        fileprivate let after: [IdeaRecord]
+        fileprivate let project: ProjectRecord?
+    }
+
+    /// 按未归类列表的显示顺序追加。先验证整批和末尾编号，再在同一次保存中修改。
+    func organize(_ selection: [IdeaRecord], action: OrganizationAction) throws -> OrganizationUndo {
+        guard !selection.isEmpty, selection.allSatisfy({ $0.projectID == nil && $0.deletedAt == nil }) else {
+            throw BoardRepositoryError.invalidIdeaState
+        }
+        let before = selection.sorted(by: Self.displayIdeaOrder)
+        let items = try matchingIdeas(before)
+        let project: StoredProject?
+        let last: Int
+        switch action {
+        case .move(let id):
+            project = try requireProject(id)
+            last = lastSortIndex(in: id)
+            guard !last.addingReportingOverflow(items.count).overflow else { throw BoardRepositoryError.saveFailed }
+        case .trash:
+            project = nil
+            last = -1
+        }
+        let previous = project?.record
+        let now = Date()
+        try commit {
+            for (offset, item) in items.enumerated() {
+                if let project {
+                    item.projectID = project.id
+                    item.sortIndex = last + offset + 1
+                } else {
+                    item.deletedAt = now
+                }
+                item.updatedAt = now
+            }
+            project?.updatedAt = now
+        }
+        return OrganizationUndo(before: before, after: items.map(\.record), project: previous)
+    }
+
+    /// 如果同步或编辑改变了任一条，拒绝整批撤销，避免覆盖后来写入的内容。
+    func undoOrganization(_ undo: OrganizationUndo) throws {
+        let items = try matchingIdeas(undo.after)
+        let project = try undo.project.map { try requireProject($0.id) }
+        try commit {
+            for (item, original) in zip(items, undo.before) {
+                item.projectID = original.projectID
+                item.sortIndex = original.sortIndex
+                item.deletedAt = original.deletedAt
+                item.updatedAt = original.updatedAt
+            }
+            if let project, let previous = undo.project, project.updatedAt == undo.after.first?.updatedAt {
+                project.updatedAt = previous.updatedAt
+            }
+        }
+    }
+
+    /// 使用一次查询，拒绝重复、缺失和已经变化的选择。
+    private func matchingIdeas(_ expected: [IdeaRecord]) throws -> [StoredIdea] {
+        let ids = Set(expected.map(\.id))
+        guard ids.count == expected.count else { throw BoardRepositoryError.invalidIdeaState }
+        let records = try context.fetch(FetchDescriptor<StoredIdea>()).filter { ids.contains($0.id) }
+        let byID = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return try expected.map { original in
+            guard let item = byID[original.id], item.record == original else {
+                throw BoardRepositoryError.invalidIdeaState
+            }
+            return item
+        }
     }
 
     /// 软删除只写删除时间，保留全文和归属。

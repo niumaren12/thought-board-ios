@@ -13,6 +13,7 @@ private func syncSummary(_ sync: BoardSyncSession?) -> String {
 /// 首页底部菜单，项目管理仍由原项目抽屉处理。
 struct BoardMenu: View {
     let projectTrashCount: Int
+    let ideaTrashCount: Int
     let sync: BoardSyncSession?
     let manage: () -> Void
     let action: (LocalMenuAction) -> Void
@@ -45,8 +46,9 @@ struct BoardMenu: View {
                 .accessibilityHidden(true)
             row("项目管理", "folder", perform: manage)
                 .accessibilityIdentifier("menu-manage-projects")
-            row("回收站", "trash", value: "\(projectTrashCount)") { action(.trash) }
-                .accessibilityValue("\(projectTrashCount) 个项目")
+            row("回收站", "trash", value: "\(projectTrashCount + ideaTrashCount)") { action(.trash) }
+                .accessibilityValue(ideaTrashCount == 0 ? "\(projectTrashCount) 个项目"
+                                    : "\(projectTrashCount) 个项目，\(ideaTrashCount) 条念头")
                 .accessibilityIdentifier("menu-trash")
             row("Mac 同步", "arrow.triangle.2.circlepath", value: syncSummary(sync)) { action(.sync) }
                 .disabled(sync == nil).accessibilityIdentifier("menu-sync")
