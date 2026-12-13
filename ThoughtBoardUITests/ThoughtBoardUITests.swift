@@ -54,12 +54,40 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertFalse(history.isEnabled)
     }
 
+    func testDeleteAllKeepsWaitingEvenWhenFolded() {
+        continueAfterFailure = false
+        let app = launchProjectSample()
+        let target = app.buttons["project-waiting"]
+        let note = app.buttons["第01条，想要一盏暖一点的落地灯。"]
+        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        capture("P52-选择入口", in: app)
+        note.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
+            .press(forDuration: 0.8, thenDragTo: target.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)),
+                   withVelocity: .slow, thenHoldForDuration: 0.45)
+        let waiting = app.buttons["等等，想要一盏暖一点的落地灯。"]
+        XCTAssertTrue(waiting.waitForExistence(timeout: 6))
+        target.tap()
+        XCTAssertTrue(waiting.waitForNonExistence(timeout: 4))
+        let remove = app.buttons["delete-project-ideas"]
+        remove.tap()
+        let alert = app.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        let message = alert.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@",
+                                                           "将把 2 条", "「等等」中的 1 条念头会保留")).firstMatch
+        XCTAssertTrue(message.exists)
+        capture("P52-保护等等", in: app)
+        alert.buttons["全部删除"].tap()
+        XCTAssertTrue(remove.wait(for: \.isEnabled, toEqual: false, timeout: 5))
+        target.tap()
+        XCTAssertTrue(waiting.waitForExistence(timeout: 5))
+    }
+
     func testWaitingDropCopyFoldAndReturn() {
         continueAfterFailure = false
         let app = launchProjectSample()
         let target = app.buttons["project-waiting"]
         XCTAssertTrue(target.waitForExistence(timeout: 6))
-        let handles = app.descendants(matching: .any).matching(identifier: "project-reorder-handle")
+        let handles = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ OR label BEGINSWITH %@", "第", "等等，"))
         func drag(_ index: Int, to item: XCUIElement) {
             handles.element(boundBy: index).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
                 .press(forDuration: 0.8, thenDragTo: item.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)),
@@ -2106,7 +2134,7 @@ final class ThoughtBoardUITests: XCTestCase {
         let third = "量一下书桌尺寸，\n看看窗边能不能放下小书架。"
         let oldFirst = app.buttons["第01条，想要一盏暖一点的落地灯。"]
         let newFirst = app.buttons["第01条，\(third)"]
-        let handles = app.descendants(matching: .any).matching(identifier: "project-reorder-handle")
+        let handles = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ OR label BEGINSWITH %@", "第", "等等，"))
         XCTAssertTrue(oldFirst.waitForExistence(timeout: 5))
         XCTAssertEqual(handles.count, 3)
         func dragThirdToFirst() {
@@ -2138,7 +2166,7 @@ final class ThoughtBoardUITests: XCTestCase {
         let app = launchProjectSample()
         let oldFirst = app.buttons["第01条，想要一盏暖一点的落地灯。"]
         let newFirst = app.buttons["第01条，量一下书桌尺寸，\n看看窗边能不能放下小书架。"]
-        let handles = app.descendants(matching: .any).matching(identifier: "project-reorder-handle")
+        let handles = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ OR label BEGINSWITH %@", "第", "等等，"))
         XCTAssertTrue(oldFirst.waitForExistence(timeout: 5))
         handles.element(boundBy: 2).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
             .press(forDuration: 0.75, thenDragTo: oldFirst.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.55)),
@@ -2182,7 +2210,8 @@ final class ThoughtBoardUITests: XCTestCase {
         let all = app.buttons["project-batch-toggle-all"]
         let cancel = app.buttons["project-batch-cancel"]
         let note = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "比较几家装修报价。")).firstMatch
-        note.press(forDuration: 0.8)
+        openProjectSelection(in: app)
+        note.tap()
         XCTAssertTrue(cancel.waitForExistence(timeout: 5))
         XCTAssertTrue(note.isSelected)
         XCTAssertTrue(app.staticTexts["已选 1"].exists)
@@ -2191,7 +2220,7 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertFalse(app.buttons["copy-project-active"].exists)
         XCTAssertGreaterThanOrEqual(delete.frame.height, 44)
         XCTAssertGreaterThan(delete.frame.minX, all.frame.maxX)
-        capture("01b-长按默认选中", in: app)
+        capture("01b-进入选择后勾选", in: app)
         note.tap()
         XCTAssertFalse(delete.isEnabled)
         XCTAssertFalse(deletedText.exists)
@@ -2271,7 +2300,7 @@ final class ThoughtBoardUITests: XCTestCase {
         guard let visibleRow else { XCTFail("未找到第二屏可见卡片"); return }
         let originalY = visibleRow.frame.midY
         let label = visibleRow.label
-        visibleRow.press(forDuration: 0.8)
+        openProjectSelection(in: app)
         XCTAssertTrue(app.buttons["project-batch-cancel"].waitForExistence(timeout: 4))
         let sameRow = app.buttons[label]
         XCTAssertTrue(sameRow.isHittable)
@@ -2386,13 +2415,11 @@ final class ThoughtBoardUITests: XCTestCase {
     }
 
     private func openProjectSelection(in app: XCUIApplication) {
-        let rows = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "第"))
-        guard let visible = rows.allElementsBoundByIndex.first(where: \.isHittable) else {
-            XCTFail("找不到可长按的有效念头")
-            return
-        }
-        visible.press(forDuration: 0.8)
+        let select = app.buttons["project-select"]
+        XCTAssertTrue(select.waitForExistence(timeout: 5))
+        select.tap()
         XCTAssertTrue(app.buttons["project-batch-cancel"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["已选 0"].exists)
     }
 
     private func openProjectCopy(in app: XCUIApplication) {

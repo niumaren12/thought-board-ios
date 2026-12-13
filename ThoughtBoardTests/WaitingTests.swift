@@ -36,6 +36,23 @@ final class WaitingTests: XCTestCase {
         XCTAssertEqual(after.copyText(for: other), "其他\n\n1. 暂存")
     }
 
+    func testDeleteAllRechecksWaitingAtConfirmationAndNeverDeletesProtectedRows() throws {
+        let r = try BoardRepository(container: BoardRepository.makeContainer(inMemory: true))
+        let p = try r.createProject(name: "清单", colorToken: "sand")
+        let a = try r.createIdea(text: "正文", source: .typed, projectID: p.id)
+        let b = try r.createIdea(text: "暂留", source: .typed, projectID: p.id)
+        let ids = Set([a.id, b.id])
+        _ = try r.setWaiting(b, waiting: true)
+        let before = r.ideas
+        XCTAssertThrowsError(try r.softDeleteIdeas(ids, in: p.id, ordinaryOnly: true))
+        XCTAssertEqual(before, r.ideas)
+        try r.softDeleteIdeas([a.id], in: p.id, ordinaryOnly: true)
+        XCTAssertEqual(r.activeIdeas(in: p.id).map(\.id), [b.id])
+        XCTAssertTrue(r.activeIdeas(in: p.id).first?.isWaiting == true)
+        try r.restoreIdea(a.id)
+        XCTAssertEqual(r.copyText(for: p), "清单\n\n1. 正文")
+    }
+
     func testWaitingRollbackReorderAndUndo() throws {
         var fail = false
         let r = try BoardRepository(container: BoardRepository.makeContainer(inMemory: true)) { context in

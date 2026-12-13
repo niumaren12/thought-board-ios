@@ -521,7 +521,7 @@ final class BoardRepository {
         let items = try ids.map { id in
             let idea = try requireIdea(id)
             guard idea.projectID == projectID, idea.deletedAt == nil,
-                  !ordinaryOnly || idea.record.entryKind == .idea else {
+                  !ordinaryOnly || (idea.record.entryKind == .idea && !idea.record.isWaiting) else {
                 throw BoardRepositoryError.invalidIdeaState
             }
             return idea

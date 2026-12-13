@@ -36,6 +36,7 @@ struct ProjectDetail: View {
     @ScaledMetric(relativeTo: .title) private var titleSize: CGFloat = 30
     @ScaledMetric private var ideaSize: CGFloat = 15
     @State private var showsDeleted = false
+    @State private var headerScrolled = false
     @State private var waitingExpanded = true
     @State private var waitingTarget: Bool?
     @State private var purging: IdeaRecord?
@@ -57,6 +58,7 @@ struct ProjectDetail: View {
     private struct DeletionRequest {
         let ids: Set<UUID>
         let allIdeas: Bool
+        var waitingCount = 0
     }
 
     private static let deletionInk = Cosmos.color(0xBA362D)
@@ -122,6 +124,7 @@ struct ProjectDetail: View {
                     .padding(.horizontal, 22)
                     .padding(.bottom, 15)
                 }
+                .coordinateSpace(name: "project-list")
                 .scrollDismissesKeyboard(.interactively)
                 .scrollIndicators(.hidden)
                 .onChange(of: dockExpanded ? nil : lastSave, initial: true) { _, id in
@@ -136,7 +139,7 @@ struct ProjectDetail: View {
             // 多选时保留操作栏高度，避免列表在切换时跳行。
             if !dockHasContent, capture?.draft.text.isEmpty == true {
                 if batchSelection == nil {
-                    projectActionsBar(active: active.filter { $0.entryKind == .idea })
+                    projectActionsBar(active: main.filter { $0.entryKind == .idea }, waitingCount: waiting.count)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { actionsBarHeight = $0 }
                 } else {
                     Color.clear.frame(height: actionsBarHeight).allowsHitTesting(false)
@@ -198,7 +201,7 @@ struct ProjectDetail: View {
             Button("取消", role: .cancel) {}
         } message: { request in
             Text(request.allIdeas
-                 ? "将把 \(request.ids.count) 条念头移入「已删除」，可随时恢复。项目本身会保留。"
+                 ? "将把 \(request.ids.count) 条念头移入「已删除」，可随时恢复。项目本身会保留。" + (request.waitingCount > 0 ? "\n「等等」中的 \(request.waitingCount) 条念头会保留。" : "")
                  : "之后可在已删除中恢复。")
         }
         .alert("彻底删除这个念头？", isPresented: Binding(
@@ -229,8 +232,21 @@ struct ProjectDetail: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("project-batch-cancel")
         } else {
-            projectActions
+            HStack(spacing: 10) {
+                if headerScrolled { selectButton }
+                projectActions
+            }
         }
+    }
+
+    /// 计数行滚出屏幕后，把入口移到右上角，不需要滚回顶部。
+    private var selectButton: some View {
+        Button("选择") { beginSelection() }
+            .font(CosmosType.font(15)).foregroundStyle(Cosmos.ink)
+            .frame(minWidth: 44, minHeight: 44)
+            .buttonStyle(.plain)
+            .disabled(capture?.isCapturing == true)
+            .accessibilityIdentifier("project-select")
     }
 
     /// 只在有效卡片显示勾选圆，保留相同的编号、文字和时间排版。
@@ -389,17 +405,24 @@ struct ProjectDetail: View {
             Text(appearance.playful ? "\(project.name)的事，一件一件来。" : "这个项目里的念头")
                 .font(.subheadline).foregroundStyle(Cosmos.color(ThemeTokens.Color.secondaryText))
                 .lineLimit(2)
-            Text("念头 · \(activeCount)")
-                .font(.footnote).foregroundStyle(Cosmos.ink)
-                .padding(.horizontal, 12).frame(minHeight: 30)
-                .background(Cosmos.color(ThemeTokens.Color.anytime), in: Capsule())
-                .accessibilityLabel("\(activeCount) 个念头 · 已删除 \(deletedCount)")
-                .accessibilityIdentifier("project-count")
-                .frame(minHeight: 44)
-                .background(waitingTarget == false ? Cosmos.thoughtStroke : Color.clear, in: Capsule())
-                .dropDestination(for: ProjectIdeaReorder.self) { items, _ in
-                    transfer(items, waiting: false)
-                } isTargeted: { waitingTarget = $0 ? false : nil }
+            HStack {
+                Text("念头 · \(activeCount)")
+                    .font(.footnote).foregroundStyle(Cosmos.ink)
+                    .padding(.horizontal, 12).frame(minHeight: 30)
+                    .background(Cosmos.color(ThemeTokens.Color.anytime), in: Capsule())
+                    .accessibilityLabel("\(activeCount) 个念头 · 已删除 \(deletedCount)")
+                    .accessibilityIdentifier("project-count")
+                    .frame(minHeight: 44)
+                    .background(waitingTarget == false ? Cosmos.thoughtStroke : Color.clear, in: Capsule())
+                    .dropDestination(for: ProjectIdeaReorder.self) { items, _ in
+                        transfer(items, waiting: false)
+                    } isTargeted: { waitingTarget = $0 ? false : nil }
+                Spacer()
+                if batchSelection == nil && !headerScrolled && activeCount > 0 { selectButton }
+            }
+            .onGeometryChange(for: Bool.self) { proxy in
+                proxy.frame(in: .named("project-list")).minY < 0
+            } action: { headerScrolled = $0 }
         }
         .padding(.top, 14)
     }
@@ -449,7 +472,7 @@ struct ProjectDetail: View {
         }
     }
 
-    /// 正文长按进入多选。保留右侧独立拖动区，拖动时才显示念头预览。
+    /// 整张卡片长按拖动，轻点编辑。保留选择圆占位，切换模式时文字不跳行。
     private func activeRow(_ idea: IdeaRecord, index: Int, numberColumn: CGFloat) -> some View {
         let number = String(format: "%02d", index)
         let edit = {
@@ -465,16 +488,17 @@ struct ProjectDetail: View {
             leftSwipe: .init(title: "删除", identifier: "project-swipe-delete", width: 54,
                              ink: Cosmos.danger, action: { softDelete(idea) })
         ) {
-            HStack(spacing: 0) {
-                ideaPreview(idea, number: number, numberColumn: numberColumn)
-                .frame(minHeight: 44)
+            ideaPreview(idea, number: number, numberColumn: numberColumn)
+                .padding(.trailing, 44)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .modifier(ActiveCardSurface(fill: reorderTarget == idea.id ? Cosmos.thoughtStroke : Cosmos.surface))
                 .contentShape(Rectangle())
-                .gesture(LongPressGesture().exclusively(before: TapGesture()).onEnded { action in
-                    switch action {
-                    case .first: beginSelection(with: idea.id)
-                    case .second: edit()
-                    }
-                })
+                .onTapGesture(perform: edit)
+                .draggable(ProjectIdeaReorder(id: idea.id, scope: reorderScope)) {
+                    ideaPreview(idea, number: number, numberColumn: numberColumn)
+                        .frame(maxWidth: 260).padding(12)
+                        .background(Cosmos.surface, in: RoundedRectangle(cornerRadius: 16))
+                }
                 .accessibilityElement(children: .ignore)
                 .accessibilityAddTraits(.isButton)
                 .accessibilityLabel(idea.isWaiting ? "等等，\(idea.text)" : "第\(number)条，\(idea.text)")
@@ -494,23 +518,9 @@ struct ProjectDetail: View {
                     }
                 }
                 .accessibilityAction(named: "删除") { softDelete(idea) }
-
-                Color.clear
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-                    .draggable(ProjectIdeaReorder(id: idea.id, scope: reorderScope)) {
-                        ideaPreview(idea, number: number, numberColumn: numberColumn)
-                            .frame(maxWidth: 260).padding(12)
-                            .background(Cosmos.surface, in: RoundedRectangle(cornerRadius: 16))
-                    }
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(idea.isWaiting ? "拖动等等中的念头" : "拖动第\(number)条念头排序")
-                    .accessibilityIdentifier("project-reorder-handle")
-                    .accessibilityAction(named: "上移") { moveIdea(idea.id, by: -1) }
-                    .accessibilityAction(named: "下移") { moveIdea(idea.id, by: 1) }
-            }
-            .modifier(ActiveCardSurface(fill: reorderTarget == idea.id ? Cosmos.thoughtStroke : Cosmos.surface))
-            .dropDestination(for: ProjectIdeaReorder.self) { items, _ in
+                .accessibilityAction(named: "上移") { moveIdea(idea.id, by: -1) }
+                .accessibilityAction(named: "下移") { moveIdea(idea.id, by: 1) }
+                .dropDestination(for: ProjectIdeaReorder.self) { items, _ in
                 guard items.count == 1, let item = items.first, item.scope == reorderScope else { return false }
                 reorderTarget = nil
                 let rows = repository.activeIdeas(in: project.id)
@@ -526,12 +536,12 @@ struct ProjectDetail: View {
         }
     }
 
-    private func beginSelection(with id: UUID) {
+    private func beginSelection(with id: UUID? = nil) {
         capture?.interrupted()
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         swipeReveal = nil
         reorderTarget = nil
-        batchSelection = [id]
+        batchSelection = id.map { [$0] } ?? []
     }
 
     private func moveIdea(_ id: UUID, by offset: Int) {
@@ -672,19 +682,19 @@ struct ProjectDetail: View {
     }
 
     /// 空稿时左侧删除全部，右侧复制。删除仍要二次确认，且不清空已删除区。
-    private func projectActionsBar(active: [IdeaRecord]) -> some View {
+    private func projectActionsBar(active: [IdeaRecord], waitingCount: Int) -> some View {
         HStack(spacing: 12) {
             Spacer(minLength: 0)
             Button {
                 swipeReveal = nil
-                pendingDeletion = DeletionRequest(ids: Set(active.map(\.id)), allIdeas: true)
+                pendingDeletion = DeletionRequest(ids: Set(active.map(\.id)), allIdeas: true, waitingCount: waitingCount)
             } label: {
                 Text("删除所有念头")
-                    .foregroundStyle(Self.deletionInk)
+                    .foregroundStyle(active.isEmpty ? Cosmos.secondary : Self.deletionInk)
                     .frame(minHeight: 44).contentShape(Rectangle())
             }
             .disabled(active.isEmpty || capture?.isCapturing == true)
-            .accessibilityHint("确认后移入本项目的已删除，可恢复")
+            .accessibilityHint("不含等等、待办和备忘录。确认后移入本项目的已删除，可恢复")
             .accessibilityIdentifier("delete-project-ideas")
             Spacer(minLength: 0)
             Button { copyProject(.active) } label: {
