@@ -78,6 +78,57 @@ final class VoiceCaptureTests: XCTestCase {
         XCTAssertEqual(speech.starts, 1)
     }
 
+    /// 识别器把叠字修正的同时继续补完句子；同一轮内不要把两个版本都写入草稿。
+    func testCorrectedGrowingPhraseAfterPauseOverwritesOnlyThisDictation() async throws {
+        let (capture, speech, file) = try fixture()
+        capture.open()
+        capture.updateText("保留原稿。")
+        capture.press(.began)
+        await waitUntil { capture.phase == .recording }
+        speech.emit(.transcript(.init(text: "打开提醒之后后提醒的铃声")))
+        speech.emit(.speechPause)
+        let revised = "打开提醒之后，提醒的铃声和振动怎么设置？"
+        speech.emit(.transcript(.init(text: revised)))
+        speech.emit(.transcript(.init(text: revised)))
+        capture.press(.ended)
+        speech.emit(.finished)
+        XCTAssertEqual(capture.draft.text, "保留原稿。" + revised)
+        XCTAssertEqual(try file.load()?.text, capture.draft.text)
+    }
+
+    func testOverlappingCorrectionAndNewUtteranceRemainDistinct() {
+        var text = SpeechTranscript()
+        text.update(.init(text: "今天会议以后以后整理记录", utteranceStart: 0, utteranceDuration: 3))
+        text.notePause()
+        let revised = "今天会议以后整理记录，发给大家。"
+        text.update(.init(text: revised, utteranceStart: 0.2, utteranceDuration: 4))
+        XCTAssertEqual(text.text, revised)
+        // 确实开始了另一句，即使与上句相似也保留。
+        let next = "今天会议以后整理记录，发给大家。"
+        text.update(.init(text: next, utteranceStart: 5, utteranceDuration: 4))
+        XCTAssertEqual(text.text, revised + next)
+    }
+
+    func testSimilarPhrasesInSeparateTimeRangesAndSharedPrefixesAreKept() {
+        let first = "今天确认之后后准备材料"
+        let second = "今天确认之后准备材料和清单"
+        var text = SpeechTranscript()
+        text.update(.init(text: first, utteranceStart: 0, utteranceDuration: 2))
+        text.notePause()
+        text.update(.init(text: second, utteranceStart: 3, utteranceDuration: 3))
+        XCTAssertEqual(text.text, first + second)
+        var deliberate = SpeechTranscript()
+        let words = "注意注意，明天上午开会。"
+        deliberate.update(.init(text: words))
+        deliberate.update(.init(text: words))
+        XCTAssertEqual(deliberate.text, words)
+        var separate = SpeechTranscript()
+        separate.update(.init(text: "今天会议结束以后去书店。"))
+        separate.notePause()
+        separate.update(.init(text: "今天会议结束以后回家拿资料。"))
+        XCTAssertEqual(separate.text, "今天会议结束以后去书店。今天会议结束以后回家拿资料。")
+    }
+
     func testWholeTranscriptionWithLastSentenceMetadataDoesNotRepeatText() {
         var transcript = SpeechTranscript()
         transcript.update(.init(text: "今天去超市", utteranceStart: 0, utteranceDuration: 1))

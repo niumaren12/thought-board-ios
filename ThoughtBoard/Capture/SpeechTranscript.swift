@@ -77,7 +77,8 @@ struct SpeechTranscript {
         guard !revision.isEmpty else { return }
         let old = Self.words(in: partial)
         let new = Self.words(in: revision)
-        let similar = Self.isRevision(of: old, by: new)
+        let corrected = !advances && Self.correctedRepetition(old, by: new)
+        let similar = corrected || Self.isRevision(of: old, by: new)
         if !partial.isEmpty, advances || ((paused || lastDuration != nil) && !sameRange && !similar) {
             stable = text
             partial = ""
@@ -85,7 +86,7 @@ struct SpeechTranscript {
             combinedCurrentRange = false
             lastStart = nil
             lastDuration = nil
-        } else if new.count > old.count, new.starts(with: old) {
+        } else if corrected || (new.count > old.count && new.starts(with: old)) {
             // 累计结果已经覆盖了停顿两边，继续使用完整的当前句。
             paused = false
             if start == nil { lastDuration = nil }
@@ -115,6 +116,19 @@ struct SpeechTranscript {
         let suffix = zip(old.reversed(), new.reversed()).prefix { $0.0 == $0.1 }.count
         let longer = max(old.count, new.count)
         return longer >= 4 && prefix + suffix == longer - 1
+    }
+
+    /// 中间结果可能多报一次叠字，下一次回调同时纠正和补完。只比较同一段的两次
+    /// 回调，不在正文中删词。要求叠字前后都有足够的相同文字，不能只凭开头合并。
+    private static func correctedRepetition(_ old: [Character], by new: [Character]) -> Bool {
+        guard old.count >= 8, new.count > old.count else { return false }
+        let split = zip(old, new).prefix { $0 == $1 }.count
+        guard split >= 4, old.count - split >= 4 else { return false }
+        for length in 1...min(4, old.count - split - 3) {
+            guard old[(split - length)..<split] == old[split..<(split + length)] else { continue }
+            if new.dropFirst(split).starts(with: old.dropFirst(split + length)) { return true }
+        }
+        return false
     }
 
     /// 只去掉已经确认的同任务前缀；新任务或有独立时间范围的重复按实际原文保留。
