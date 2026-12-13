@@ -17,7 +17,7 @@ struct BoardSyncSnapshot: Codable, Equatable, Sendable {
     func validate() throws {
         let projectIDs = Set(projects.map(\.id))
         guard projectIDs.count == projects.count, Set(ideas.map(\.id)).count == ideas.count,
-              ideas.allSatisfy({ idea in (idea.projectID.map(projectIDs.contains) ?? true) && (idea.entryKind != .todo || TodoPlan.date(idea.plannedDate) != nil) }) else {
+              ideas.allSatisfy({ idea in idea.validFixed && (idea.projectID.map(projectIDs.contains) ?? true) && (idea.entryKind != .todo || TodoPlan.date(idea.plannedDate) != nil) }) else {
             throw BoardSyncError.invalidSnapshot
         }
     }
@@ -82,7 +82,7 @@ struct BoardSyncConflict: Identifiable, Codable, Equatable, Sendable {
 
 /// 首帧不含任何用户资料。先校验能力，再传请求和快照。
 struct SyncHello: Codable {
-    static let current = 4
+    static let current = 5
     let version: Int
     let hello: Bool
 
@@ -206,6 +206,19 @@ enum BoardSyncMerge {
         merged.title = field(base.title, incoming.title, current.title, conflict: &conflict)
         merged.mergedCount = current.mergedCount ?? incoming.mergedCount
         merged.mergeDetails(base: base, incoming: incoming, current: current)
+        var alternativeRule: FixedSchedule?
+        if let a = base.fixed, let b = incoming.fixed, var c = current.fixed {
+            c.mergeMarks(b)
+            c.pattern = field(a.pattern, b.pattern, c.pattern, conflict: &conflict)
+            c.enabled = field(a.enabled, b.enabled, c.enabled, conflict: &conflict)
+            c.minute = field(a.minute, b.minute, c.minute, conflict: &conflict)
+            merged.fixed = c
+            if b.pattern != a.pattern { c.pattern = b.pattern }
+            if b.minute != a.minute { c.minute = b.minute }
+            alternativeRule = c
+        } else {
+            merged.fixed = field(base.fixed, incoming.fixed, current.fixed, conflict: &conflict)
+        }
         if conflict {
             // 仅替换有分歧的值，避免处理标题冲突时覆盖另一端单独改过的正文。
             var alternative = IdeaRecord(id: merged.id, text: incoming.text == base.text ? text : incoming.text,
@@ -214,6 +227,7 @@ enum BoardSyncMerge {
                 deletedAt: deletion, createdAt: merged.createdAt, updatedAt: merged.updatedAt,
                 sortIndex: incoming.sortIndex == base.sortIndex ? order : incoming.sortIndex)
             alternative.copyDetails(from: merged)
+            if let alternativeRule { alternative.fixed = alternativeRule }
             alternative.waitingIn = incoming.waitingIn == alternative.projectID ? incoming.waitingIn : nil
             if incoming.title != base.title { alternative.title = incoming.title }
             conflicts.append(BoardSyncConflict(.idea(current: merged, incoming: alternative)))

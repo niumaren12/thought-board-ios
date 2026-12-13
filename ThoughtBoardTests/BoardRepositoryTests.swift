@@ -988,7 +988,7 @@ final class BoardRepositoryTests: XCTestCase {
         XCTAssertTrue(reopened.activeIdeas(in: projectID).isEmpty)
         let data = try reopened.exportData(driftEnabled: false)
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        XCTAssertEqual(json["schemaVersion"] as? Int, 5)
+        XCTAssertEqual(json["schemaVersion"] as? Int, 6)
         XCTAssertEqual((json["settings"] as? [String: Bool])?["driftEnabled"], false)
         let ideas = try XCTUnwrap(json["ideas"] as? [[String: Any]])
         XCTAssertEqual(ideas.count, 1)

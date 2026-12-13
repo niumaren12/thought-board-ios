@@ -1,6 +1,59 @@
 import XCTest
 
 final class ThoughtBoardUITests: XCTestCase {
+    func testFixedTodoPauseCompleteDeleteAndCheckHistory() {
+        continueAfterFailure = false
+        let app = launchList(sample: "home-notes")
+        func tap(_ id: String) {
+            let control = app.buttons[id]
+            XCTAssertTrue(control.wait(for: \.isHittable, toEqual: true, timeout: 8), id)
+            control.tap()
+        }
+        tap("tab-todos")
+        tap("fixed-open")
+        tap("fixed-add")
+        let name = app.textFields["fixed-name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 6))
+        name.tap()
+        name.typeText("Walk")
+        tap("fixed-save")
+        let toggle = app.switches["fixed-enabled"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+        capture("D-固定待办", in: app)
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
+        tap("fixed-close")
+        XCTAssertTrue(app.buttons["fixed-open"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["todo-toggle"].exists)
+        tap("fixed-open")
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
+        tap("fixed-close")
+        XCTAssertTrue(app.buttons["todo-toggle"].waitForExistence(timeout: 8))
+        capture("D-今日安排", in: app)
+        tap("todo-toggle")
+        XCTAssertTrue(app.buttons["todo-done"].waitForExistence(timeout: 6))
+        app.terminate()
+        app.launch()
+        tap("tab-todos")
+        tap("fixed-open")
+        tap("fixed-row")
+        XCTAssertTrue(app.buttons["fixed-delete"].waitForExistence(timeout: 6))
+        capture("D-编辑", in: app)
+        tap("fixed-delete")
+        let alert = app.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        capture("D-删除确认", in: app)
+        alert.buttons["取消"].tap()
+        tap("fixed-delete")
+        alert.buttons["删除"].tap()
+        tap("fixed-close")
+        tap("todo-done")
+        let history = app.buttons["todo-row"]
+        XCTAssertTrue(history.waitForExistence(timeout: 6))
+        XCTAssertTrue(history.label.contains("Walk"))
+        XCTAssertFalse(history.isEnabled)
+    }
+
     func testWaitingDropCopyFoldAndReturn() {
         continueAfterFailure = false
         let app = launchProjectSample()

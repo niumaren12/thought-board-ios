@@ -18,6 +18,7 @@ struct IdeaRecord: Identifiable, Equatable, Codable, Sendable {
     let sortIndex: Int?
     /// 只在同一项目内排除，移到其他项目后不会继承原项目的「等等」。
     var waitingIn: UUID?
+    var fixed: FixedSchedule?
     var isWaiting: Bool { entryKind == .idea && waitingIn != nil && waitingIn == projectID }
     var title: String?
     var mergedCount: Int?
@@ -71,6 +72,7 @@ final class StoredIdea {
     var waitingIn: UUID?
     var title: String?
     var mergedCount: Int?
+    var fixedData: Data?
     var kindRaw: String?
     var isDone: Bool?
     var doneAt: Date?
@@ -100,6 +102,8 @@ final class StoredIdea {
 
     /// 同步更新和本地转换共用，原有排序、时间和正文由调用方维护。
     func applyDetails(_ record: IdeaRecord) {
+        // 编码失败保留无效标记，readSnapshot 会阻止整个事务提交。
+        fixedData = record.fixed.map { (try? JSONEncoder().encode($0)) ?? Data() }
         waitingIn = record.waitingIn
         title = record.title
         mergedCount = record.mergedCount
@@ -125,6 +129,7 @@ final class StoredIdea {
             createdAt: createdAt, updatedAt: updatedAt, sortIndex: sortIndex
         )
         value.waitingIn = waitingIn
+        value.fixed = fixedData.flatMap { try? JSONDecoder().decode(FixedSchedule.self, from: $0) }
         value.title = title
         value.mergedCount = mergedCount
         value.kind = kindRaw.flatMap(EntryKind.init(rawValue:))

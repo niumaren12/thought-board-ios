@@ -380,6 +380,7 @@ final class BoardRepository {
         try validate(text: text)
         let idea = try requireIdea(id)
         guard idea.deletedAt == nil else { throw BoardRepositoryError.invalidIdeaState }
+        guard idea.fixedData == nil || projectID == nil else { throw BoardRepositoryError.invalidIdeaState }
         guard text != idea.text || projectID != idea.projectID else { return }
         let project = try projectID.map(requireProject)
         let previous = try idea.projectID.flatMap { try findProject($0) }
@@ -663,7 +664,13 @@ final class BoardRepository {
 
     /// 生成有固定顺序的值快照，所有调用入口共享同一份保存结果。
     private static func readSnapshot(from context: ModelContext) throws -> Snapshot {
-        let ideas = try context.fetch(FetchDescriptor<StoredIdea>()).map(\.record).sorted {
+        let ideas = try context.fetch(FetchDescriptor<StoredIdea>()).map { row in
+            let item = row.record
+            guard row.fixedData == nil || (item.fixed != nil && item.validFixed) else {
+                throw BoardRepositoryError.storeUnavailable
+            }
+            return item
+        }.sorted {
             newestFirst($0.createdAt, $0.id, $1.createdAt, $1.id)
         }
         // 旧版项目不记录念头活动，排序同时纳入仍保存在项目里的旧念头时间。
@@ -972,7 +979,7 @@ extension BoardRepository {
     @discardableResult
     func schedule(_ originals: [IdeaRecord], plan: TodoPlan, newText: String? = nil,
                   projectID: UUID? = nil, now: Date = Date()) throws -> TodoUndo {
-        guard originals.allSatisfy({ $0.deletedAt == nil && $0.entryKind != .memo }),
+        guard originals.allSatisfy({ $0.fixed == nil && $0.deletedAt == nil && $0.entryKind != .memo }),
               originals.isEmpty == (newText != nil) else { throw BoardRepositoryError.invalidIdeaState }
         var rows = try matchingIdeas(originals)
         if let newText {
@@ -1023,6 +1030,7 @@ extension BoardRepository {
 
     /// 完成和取消完成同时更新状态、完成时间及其独立的同步时间。
     func toggleDone(_ original: IdeaRecord, now: Date = Date()) throws {
+        if original.fixed != nil { return try toggleFixed(original, on: now, now: now) }
         guard original.entryKind == .todo, original.deletedAt == nil,
               let row = try matchingIdeas([original]).first else { throw BoardRepositoryError.invalidIdeaState }
         if let id = row.projectID { _ = try requireProject(id) }
@@ -1112,5 +1120,63 @@ extension BoardRepository {
                 row.updatedAt = source.updatedAt
             }
         }
+    }
+}
+
+extension BoardRepository {
+    /// 只更新用户设置，完成历史只能通过逐日勾选修改。
+    func saveFixed(_ original: IdeaRecord?, text: String, start: Date, slot: DaySlot,
+                   settings: FixedSchedule, now: Date = .now) throws {
+        try validate(text: text)
+        var rule = settings
+        rule.marks = original?.fixed?.marks ?? [:]
+        guard rule.valid else { throw BoardRepositoryError.invalidIdeaState }
+        let data = try JSONEncoder().encode(rule)
+        let row: StoredIdea
+        if let original {
+            guard original.fixed != nil, original.deletedAt == nil,
+                  let existing = try matchingIdeas([original]).first else { throw BoardRepositoryError.invalidIdeaState }
+            row = existing
+        } else {
+            row = StoredIdea(IdeaRecord(id: UUID(), text: text, originalText: nil, source: .typed,
+                projectID: nil, deletedAt: nil, createdAt: now, updatedAt: now, sortIndex: try firstSortIndex(in: nil)))
+        }
+        let key = TodoPlan.key(start)
+        try commit {
+            if original == nil {
+                context.insert(row)
+                row.kindRaw = EntryKind.todo.rawValue
+                row.kindChangedAt = now
+            }
+            row.text = text
+            if key != row.plannedDate { row.plannedDate = key; row.dayChangedAt = now }
+            if row.timeSlotRaw != slot.rawValue { row.timeSlotRaw = slot.rawValue; row.slotChangedAt = now }
+            row.fixedData = data
+            row.updatedAt = now
+        }
+    }
+
+    func setFixedEnabled(_ original: IdeaRecord, _ enabled: Bool) throws {
+        guard var rule = original.fixed, let start = TodoPlan.date(original.plannedDate) else {
+            throw BoardRepositoryError.invalidIdeaState
+        }
+        rule.enabled = enabled
+        try saveFixed(original, text: original.text, start: start, slot: original.timeSlot ?? .anytime, settings: rule)
+    }
+
+    func deleteFixed(_ original: IdeaRecord) throws {
+        guard original.fixed != nil, original.deletedAt == nil else { throw BoardRepositoryError.invalidIdeaState }
+        _ = try matchingIdeas([original])
+        try softDeleteIdea(original.id)
+    }
+
+    func toggleFixed(_ original: IdeaRecord, on day: Date, now: Date = .now) throws {
+        guard var rule = original.fixed, original.scheduled(on: day),
+              let row = try matchingIdeas([original]).first else { throw BoardRepositoryError.invalidIdeaState }
+        let key = TodoPlan.key(day)
+        rule.marks[key] = FixedMark(done: !original.marked(on: day), text: original.text,
+                                     slot: original.timeSlot ?? .anytime, changed: now)
+        let data = try JSONEncoder().encode(rule)
+        try commit { row.fixedData = data; row.updatedAt = now }
     }
 }

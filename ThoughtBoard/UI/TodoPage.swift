@@ -16,7 +16,7 @@ struct TodoRequest: Identifiable {
     }
 }
 
-private extension DaySlot {
+extension DaySlot {
     var tint: Color {
         switch self {
         case .anytime: Cosmos.color(0xF1F0EE)
@@ -39,6 +39,7 @@ struct TodoPage: View {
     @Environment(BoardAppearance.self) private var appearance
     @State private var day = Date.now
     @State private var picking = false
+    @State private var managing = false
     @State private var completedExpanded = false
     @State private var olderExpanded = false
     @State private var hint = ""
@@ -46,11 +47,17 @@ struct TodoPage: View {
     var body: some View {
         let today = TodoPlan.key(appearance.date)
         let all = repository.todos
-        let daily = all.filter { $0.plannedDate == TodoPlan.key(day) }
-        let pending = daily.filter { !$0.completed }
-        let old = all.filter { !$0.completed && ($0.plannedDate ?? today) < today }
+        let daily = repository.todos(on: day, today: appearance.date)
+        let pending = daily.filter { !$0.marked(on: day) }
+        let old = all.filter { $0.fixed == nil && !$0.completed && ($0.plannedDate ?? today) < today }
         VStack(spacing: 6) {
             HStack {
+                Button { managing = true } label: {
+                    Label("固定待办", systemImage: "repeat").font(.subheadline.weight(.medium))
+                        .padding(.horizontal, 14).frame(minHeight: 44).background(.white, in: Capsule())
+                }
+                .accessibilityIdentifier("fixed-open")
+                .sheet(isPresented: $managing) { FixedTodoList(repository: repository) }
                 Spacer()
                 RoundControl(icon: "plus", label: "新建待办", size: 44) { schedule(TodoRequest([], day: day)) }
                     .accessibilityIdentifier("todo-add")
@@ -65,7 +72,7 @@ struct TodoPage: View {
                     ForEach(DaySlot.allCases, id: \.self) { slot in
                         group(slot, items: pending.filter { $0.timeSlot == slot || ($0.timeSlot == nil && slot == .anytime) })
                     }
-                    let done = daily.filter(\.completed)
+                    let done = daily.filter { $0.marked(on: day) }
                     if !done.isEmpty { folded("完成", done, expanded: $completedExpanded) }
                 }
                 .padding(.horizontal, 22).padding(.bottom, 16)
@@ -172,31 +179,41 @@ struct TodoPage: View {
     }
 
     private func row(_ item: IdeaRecord) -> some View {
-        HStack(spacing: 8) {
+        let done = item.marked(on: day)
+        let mark = done ? item.fixed?.marks[TodoPlan.key(day)] : nil
+        let readOnly = item.fixed != nil && (!item.scheduled(on: day) || TodoPlan.key(day) < TodoPlan.key(appearance.date))
+        return HStack(spacing: 8) {
             Button { edit(item.id) } label: {
                 HStack {
-                    Image(systemName: "bubble.left").frame(width: 32, height: 32)
-                        .background((item.timeSlot ?? .anytime).tint, in: Circle())
+                    Image(systemName: item.fixed == nil ? "bubble.left" : "repeat").frame(width: 32, height: 32)
+                        .background((mark?.slot ?? item.timeSlot ?? .anytime).tint, in: Circle())
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(item.text).font(.subheadline.weight(.medium)).lineLimit(2).strikethrough(item.completed)
-                        Text(subtitle(item)).font(.caption).foregroundStyle(Cosmos.secondary)
+                        Text(mark?.text ?? item.text).font(.subheadline.weight(.medium)).lineLimit(readOnly ? nil : 2).strikethrough(done)
+                        Text(readOnly ? "固定待办 · 已完成" : (item.fixed?.label ?? subtitle(item))).font(.caption).foregroundStyle(Cosmos.secondary)
                     }
                     Spacer(minLength: 0)
                 }.frame(minHeight: 44).contentShape(Rectangle())
-            }.accessibilityIdentifier("todo-row")
+            }.disabled(readOnly).accessibilityIdentifier("todo-row")
             Button {
-                do { try repository.toggleDone(item) }
+                do {
+                    if item.fixed != nil { try repository.toggleFixed(item, on: day) }
+                    else { try repository.toggleDone(item) }
+                }
                 catch { onNotice(error.localizedDescription, nil) }
             } label: {
-                Image(systemName: item.completed ? "checkmark.circle.fill" : "circle")
+                Image(systemName: done ? "checkmark.circle.fill" : "circle")
                     .font(.title2).frame(width: 44, height: 44)
-            }.accessibilityLabel(item.completed ? "取消完成" : "标为完成").accessibilityIdentifier("todo-toggle")
+            }.disabled(readOnly).accessibilityLabel(readOnly ? "已完成" : done ? "取消完成" : "标为完成").accessibilityIdentifier("todo-toggle")
         }
         .buttonStyle(.plain).padding(.leading, 10).padding(.trailing, 4).padding(.vertical, 5)
         .background(Color.white, in: RoundedRectangle(cornerRadius: 16)).shadow(color: .black.opacity(0.04), radius: 2, y: 1)
         .contextMenu {
-            Button("修改安排") { schedule(TodoRequest([item])) }
-            Button("删除", role: .destructive) { remove(item) }
+            if item.fixed == nil {
+                Button("修改安排") { schedule(TodoRequest([item])) }
+                Button("删除", role: .destructive) { remove(item) }
+            } else if !readOnly {
+                Button("编辑固定待办") { edit(item.id) }
+            }
         }
     }
 

@@ -258,15 +258,16 @@ struct MacBoardView: View {
                             }
                             ForEach(showsDeleted ? deleted : active) { idea in
                                 HStack {
-                                    if idea.entryKind == .todo && idea.deletedAt == nil {
+                                    if idea.entryKind == .todo && idea.deletedAt == nil && (idea.fixed == nil || idea.scheduled(on: .now)) {
+                                        let checked = idea.marked(on: .now)
                                         Button {
                                             perform { try repository.toggleDone(idea) }
                                         } label: {
-                                            Image(systemName: idea.completed ? "checkmark.circle.fill" : "circle")
+                                            Image(systemName: checked ? "checkmark.circle.fill" : "circle")
                                                 .frame(width: 44, height: 44)
                                         }
                                         .buttonStyle(.plain)
-                                        .accessibilityLabel(idea.completed ? "取消完成" : "标为完成")
+                                        .accessibilityLabel(checked ? "取消完成" : "标为完成")
                                     }
                                     ideaRow(idea)
                                 }.id(idea.id)
@@ -333,6 +334,11 @@ struct MacBoardView: View {
                     Button("上移一位") { reorder(idea, offset: -1) }
                     Button("下移一位") { reorder(idea, offset: 1) }
                 }
+                if let fixed = idea.fixed {
+                    Button(fixed.enabled ? "暂停固定待办" : "启用固定待办") {
+                        perform { try repository.setFixedEnabled(idea, !fixed.enabled) }
+                    }
+                }
                 if idea.projectID != nil && idea.entryKind == .idea {
                     Button(idea.isWaiting ? "移回念头" : "移入等等") {
                         perform { _ = try repository.setWaiting(idea, waiting: !idea.isWaiting) }
@@ -395,7 +401,7 @@ struct MacBoardView: View {
                     Text("未归类").tag(nil as UUID?)
                     ForEach(repository.projects) { Text($0.name).tag(Optional($0.id)) }
                 }
-                .labelsHidden().frame(maxWidth: 165).disabled(deleted)
+                .labelsHidden().frame(maxWidth: 165).disabled(deleted || draft.original?.fixed != nil)
                 Spacer()
                 Button("复制念头", systemImage: "doc.on.doc") { copy(draft.text) }
                     .disabled(draft.isBlank).accessibilityIdentifier("mac-copy-idea")

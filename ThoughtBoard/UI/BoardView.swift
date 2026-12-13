@@ -139,7 +139,7 @@ struct BoardView: View {
                 try? await Task.sleep(for: .seconds(max(1, end.timeIntervalSinceNow)))
             }
         }
-        .task(id: "\(scenePhase == .active)-\(repository.contentRevision)") {
+        .task(id: "\(scenePhase == .active)-\(repository.contentRevision)-\(TodoPlan.key(appearance.date))") {
             guard scenePhase == .active, ProcessInfo.processInfo.environment["THOUGHT_BOARD_UI_TEST_STORE"] == nil else { return }
             do {
                 try await TodoReminders.refresh(repository.todos, center: PhoneReminderCenter())
@@ -717,7 +717,9 @@ struct BoardView: View {
                 route = nil
             }
         case .idea(let id):
-            if let idea = editingIdea, idea.id == id {
+            if let idea = editingIdea, idea.id == id, idea.fixed != nil {
+                FixedTodoEditor(repository: repository, original: idea)
+            } else if let idea = editingIdea, idea.id == id {
                 IdeaEditSheet(idea: idea, projects: repository.projects, schedule: {
                     route = .schedule(TodoRequest([idea]))
                 }) { text, projectID in

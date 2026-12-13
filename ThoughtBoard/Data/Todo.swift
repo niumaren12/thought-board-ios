@@ -29,6 +29,7 @@ extension IdeaRecord {
     var entryKind: EntryKind { kind ?? .idea }
     var listTitle: String {
         if entryKind == .memo { return "备忘录 · " + memoTitle }
+        if let fixed { return (fixed.enabled ? "固定待办 · " : "已暂停 · ") + text + " · " + fixed.label }
         if entryKind == .todo { return (completed ? "已完成 · " : "待办 · ") + text }
         return text
     }
@@ -37,6 +38,7 @@ extension IdeaRecord {
 
     /// 同步冲突另存时也必须保留待办信息。
     mutating func copyDetails(from other: IdeaRecord) {
+        fixed = other.fixed
         waitingIn = other.waitingIn
         title = other.title
         mergedCount = other.mergedCount
