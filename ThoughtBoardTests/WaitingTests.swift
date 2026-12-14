@@ -56,6 +56,23 @@ final class WaitingTests: XCTestCase {
         XCTAssertEqual(r.copyText(for: p), "清单\n\n1. 正文")
     }
 
+    func testBatchDeleteProtectsOtherKindsAndRejectsChangesAfterConfirmation() throws {
+        let board = try BoardRepository(container: BoardRepository.makeContainer(inMemory: true))
+        let project = try board.createProject(name: "家", colorToken: "sage")
+        let idea = try board.createIdea(text: "窗帘", source: .typed, projectID: project.id)
+        let memo = try board.saveMemo(nil, title: "清单", text: "窗户", projectID: project.id)
+        let confirmed = [idea.id: idea, memo.id: memo]
+        try board.schedule([idea], plan: TodoPlan(day: .now, slot: .morning, reminder: nil))
+        let ids = Set(confirmed.keys)
+        XCTAssertThrowsError(try board.softDeleteIdeas(ids, in: project.id, protectWaiting: true, confirmed: confirmed))
+        XCTAssertThrowsError(try board.softDeleteIdeas(ids, in: project.id, ordinaryOnly: true))
+        let visible = board.activeIdeas(in: project.id)
+        XCTAssertEqual(visible.count, 2)
+        let reviewed = Dictionary(visible.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        try board.softDeleteIdeas(ids, in: project.id, protectWaiting: true, confirmed: reviewed)
+        XCTAssertEqual(board.deletedIdeas(in: project.id).count, 2)
+    }
+
     func testWaitingRollbackReorderAndUndo() throws {
         var fail = false
         let r = try BoardRepository(container: BoardRepository.makeContainer(inMemory: true)) { context in

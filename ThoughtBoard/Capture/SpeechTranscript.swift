@@ -80,7 +80,10 @@ struct SpeechTranscript {
         let endedSentence = partial.last.map { "。！？!?.".contains($0) } ?? false
         let corrected = !advances && (Self.correctedRepetition(old, by: new)
             || (!endedSentence && Self.restoresOpening(old, by: new)))
-        let similar = corrected || Self.isRevision(of: old, by: new)
+        // 没有可用时间戳时，完整句号、停顿和两个不同的完整句优先于单字纠错。
+        let independent = paused && endedSentence && !sameRange && !new.starts(with: old)
+            && old != new && (revision.last.map { "。！？!?.".contains($0) } ?? false)
+        let similar = !independent && (corrected || Self.isRevision(of: old, by: new))
         if !partial.isEmpty, advances || ((paused || lastDuration != nil) && !sameRange && !similar) {
             stable = text
             partial = ""

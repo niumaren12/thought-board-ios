@@ -8,11 +8,11 @@ struct TodoRequest: Identifiable {
     var projectID: UUID?
     var seed: String?
 
-    init(_ items: [IdeaRecord], day: Date = .now, slot: DaySlot = .anytime) {
+    init(_ items: [IdeaRecord], day: Date = .now, slot: DaySlot = .anytime, repeatDays: Int? = nil) {
         self.items = items
         let first = items.first
         plan = TodoPlan(day: TodoPlan.date(first?.plannedDate) ?? day, slot: first?.timeSlot ?? slot,
-                        reminder: first?.reminderAt, repeatDays: first?.repeatDays)
+                        reminder: first?.reminderAt, repeatDays: repeatDays ?? first?.repeatDays)
     }
 }
 
@@ -38,6 +38,7 @@ struct TodoPage: View {
     let onNotice: (String, (() -> Void)?) -> Void
     @Environment(BoardAppearance.self) private var appearance
     @State private var day = Date.now
+    @State private var revealed: UUID?
     @State private var picking = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var managing = false
@@ -86,6 +87,7 @@ struct TodoPage: View {
             if today != TodoPlan.key(day) || !pending.isEmpty { hint = "" }
             else { hint = appearance.phrase(daily.isEmpty ? .noTodosToday : .todosCleared, changed: true) }
         }
+        .onChange(of: day) { _, _ in revealed = nil }
         .onChange(of: today) { previous, _ in
             if TodoPlan.key(day) == previous { day = appearance.date }
         }
@@ -190,20 +192,57 @@ struct TodoPage: View {
 
     private func row(_ item: IdeaRecord) -> some View {
         let done = item.marked(on: day)
-        let mark = done ? item.fixed?.marks[TodoPlan.key(day)] : nil
         let readOnly = item.isRoutine && (!item.scheduled(on: day) || TodoPlan.key(day) < TodoPlan.key(appearance.date))
+        return VStack(spacing: 2) {
+            todoContent(item, done: done, readOnly: readOnly)
+            if !item.isRoutine && !done && revealed == item.id {
+                HStack(spacing: 18) {
+                    Spacer()
+                    Button("明天") { postpone(item, .tomorrow) }.accessibilityIdentifier("todo-tomorrow")
+                    Button("选日期") { arrange(item) }
+                    Menu("更多") { shortcuts(item) }
+                    Button { revealed = nil } label: { Image(systemName: "xmark").frame(width: 44, height: 44) }
+                        .accessibilityLabel("收起顺延选项")
+                }.font(.subheadline).tint(Cosmos.secondary)
+            }
+        }
+    }
+
+    /// 横滑时取消同一行的点击，防止露出顺延按钮的同时打开编辑页。
+    @ViewBuilder private func todoContent(_ item: IdeaRecord, done: Bool, readOnly: Bool) -> some View {
+        let row = todoRow(item, done: done, readOnly: readOnly)
+        if item.isRoutine || done {
+            row
+        } else if #available(iOS 18.0, *) {
+            row.gesture(ProjectRowPan(onUpdate: { _ in }, onEnd: { dx in
+                if abs(dx) > 40 { revealed = dx < 0 ? item.id : nil }
+            }, onCancel: {}))
+        } else {
+            row.simultaneousGesture(DragGesture(minimumDistance: 22).onEnded { drag in
+                let delta = drag.translation
+                guard abs(delta.width) > max(40, abs(delta.height) * 1.5) else { return }
+                revealed = delta.width < 0 ? item.id : nil
+            })
+        }
+    }
+
+    private func todoRow(_ item: IdeaRecord, done: Bool, readOnly: Bool) -> some View {
+        let mark = done ? item.fixed?.marks[TodoPlan.key(day)] : nil
         return HStack(spacing: 8) {
-            Button { edit(item.id) } label: {
-                HStack {
-                    Image(systemName: item.fixed == nil ? "bubble.left" : "repeat").frame(width: 32, height: 32)
-                        .background((mark?.slot ?? item.timeSlot ?? .anytime).tint, in: Circle())
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(mark?.text ?? item.text).font(.subheadline.weight(.medium)).lineLimit(readOnly ? nil : 2).strikethrough(done)
-                        Text(readOnly ? "固定待办 · 已完成" : subtitle(item)).font(.caption).foregroundStyle(Cosmos.secondary)
-                    }
-                    Spacer(minLength: 0)
-                }.frame(minHeight: 44).contentShape(Rectangle())
-            }.disabled(readOnly).accessibilityIdentifier("todo-row")
+            HStack {
+                Image(systemName: item.fixed == nil ? "bubble.left" : "repeat").frame(width: 32, height: 32)
+                    .background((mark?.slot ?? item.timeSlot ?? .anytime).tint, in: Circle())
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(mark?.text ?? item.text).font(.subheadline.weight(.medium)).lineLimit(readOnly ? nil : 2).strikethrough(done)
+                    Text(readOnly ? "固定待办 · 已完成" : subtitle(item)).font(.caption).foregroundStyle(Cosmos.secondary)
+                }
+                Spacer(minLength: 0)
+            }.frame(minHeight: 44).contentShape(Rectangle())
+                .onTapGesture { if !readOnly { edit(item.id) } }
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { if !readOnly { edit(item.id) } }
+                .disabled(readOnly).accessibilityIdentifier("todo-row")
             Button {
                 do {
                     if item.isRoutine { try repository.toggleFixed(item, on: day) }
@@ -219,12 +258,42 @@ struct TodoPage: View {
         .background(Color.white, in: RoundedRectangle(cornerRadius: 16)).shadow(color: .black.opacity(0.04), radius: 2, y: 1)
         .contextMenu {
             if !item.isRoutine {
-                Button("修改安排") { schedule(TodoRequest([item])) }
-                Button("删除", role: .destructive) { remove(item) }
+                shortcuts(item)
             } else if !readOnly {
                 Button("编辑固定待办") { edit(item.id) }
             }
         }
+    }
+
+    private func arrange(_ item: IdeaRecord, repeatDays: Int? = nil) {
+        revealed = nil
+        schedule(TodoRequest([item], repeatDays: repeatDays))
+    }
+
+    @ViewBuilder private func shortcuts(_ item: IdeaRecord) -> some View {
+        if !item.completed {
+            if TodoPlan.calendar.isDate(.now, inSameDayAs: Date.now.addingTimeInterval(3600)) {
+                Button("今天晚些时候") { postpone(item, .later) }
+            }
+            Button("明天") { postpone(item, .tomorrow) }
+            Button("后天") { postpone(item, .dayAfter) }
+            Button("下周一") { postpone(item, .monday) }
+            if item.repeatDays == nil { Button("循环到完成") { arrange(item, repeatDays: 1) } }
+        }
+        Button("修改安排") { arrange(item) }
+        Button("删除", role: .destructive) { remove(item) }
+    }
+
+    private func postpone(_ item: IdeaRecord, _ shortcut: TodoPlan.Shortcut) {
+        revealed = nil
+        do {
+            let plan = try TodoPlan.postponed(item, by: shortcut)
+            let change = try repository.schedule([item], plan: plan)
+            onNotice("已移至 \(TodoPlan.key(plan.day)) · \(plan.slot.label)") {
+                do { try repository.undoSchedule(change) }
+                catch { onNotice(error.localizedDescription, nil) }
+            }
+        } catch { onNotice(error.localizedDescription, nil) }
     }
 
     private func subtitle(_ item: IdeaRecord) -> String {

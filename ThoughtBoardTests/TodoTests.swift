@@ -247,6 +247,46 @@ final class TodoTests: XCTestCase {
         XCTAssertTrue(reopened.todos(on: date.addingTimeInterval(7 * 86400), today: date).isEmpty)
     }
 
+    func testPostponeKeepsClockAndIntervalAndRejectsStaleNotice() throws {
+        let repo = try board()
+        let monday = try XCTUnwrap(TodoPlan.date("2026-12-14"))
+        let at = monday.addingTimeInterval(9 * 3600)
+        try repo.schedule([], plan: TodoPlan(day: monday, slot: .morning, reminder: at, repeatDays: 2), newText: "跟进")
+        let item = try XCTUnwrap(repo.todos.first)
+        let notice = TodoNotice(id: UUID(), itemID: item.id, occurrence: at)
+        XCTAssertTrue(notice.matches(item))
+        XCTAssertFalse(notice.body(for: item, showText: false).contains("跟进"))
+        XCTAssertEqual(notice.body(for: item, showText: true), "跟进")
+        XCTAssertEqual(try TodoPlan.postponed(item, by: .later, now: at).reminder, at.addingTimeInterval(3600))
+        let next = try TodoPlan.postponed(item, by: .monday, now: at)
+        XCTAssertEqual(TodoPlan.key(next.day), "2026-12-21")
+        XCTAssertEqual(next.repeatDays, 2)
+        XCTAssertEqual(next.reminder, TodoPlan.moving(at, to: next.day))
+        let undo = try repo.schedule([item], plan: next)
+        XCTAssertFalse(notice.matches(try XCTUnwrap(repo.todos.first)))
+        try repo.undoSchedule(undo)
+        let restored = try XCTUnwrap(repo.todos.first)
+        XCTAssertTrue(notice.matches(restored))
+        try repo.toggleDone(restored)
+        let done = try XCTUnwrap(repo.todos.first)
+        XCTAssertFalse(notice.matches(done))
+        XCTAssertThrowsError(try TodoPlan.postponed(done, by: .tomorrow))
+    }
+
+    func testTomorrowDoesNotTurnOnRemindersAndPreservesUndo() throws {
+        let repo = try board()
+        let start = try XCTUnwrap(TodoPlan.date("2026-12-31"))
+        try repo.schedule([], plan: TodoPlan(day: start, slot: .evening, reminder: nil), newText: "读书")
+        let item = try XCTUnwrap(repo.todos.first)
+        let tomorrow = try TodoPlan.postponed(item, by: .tomorrow, now: start)
+        XCTAssertNil(tomorrow.reminder)
+        XCTAssertEqual(tomorrow.slot, .evening)
+        let undo = try repo.schedule([item], plan: tomorrow)
+        XCTAssertEqual(repo.todos.first?.plannedDate, "2027-01-01")
+        try repo.undoSchedule(undo)
+        XCTAssertEqual(repo.todos.first?.plannedDate, "2026-12-31")
+    }
+
     func testRemindersOnlyForFutureActiveItemsAndNoStartupPrompt() async throws {
         let repo = try board()
         let center = FakeReminders()
@@ -294,7 +334,12 @@ private final class FakeReminders: TodoReminderCenter {
         if request { prompts += 1 }
         return enabled
     }
-    func pending() async -> [UUID: Date] { records }
-    func schedule(id: UUID, at time: Date) async throws { writes += 1; records[id] = time }
+    func pending(for todos: [IdeaRecord]) async -> [UUID: Date] { records }
+    var horizon: Date?
+    func updateCoverage(until date: Date?) async throws { horizon = date }
+    func schedule(_ notice: TodoNotice, item: IdeaRecord) async throws {
+        records[notice.id] = notice.time
+        writes += 1
+    }
     func cancel(_ ids: Set<UUID>) { for id in ids { records[id] = nil } }
 }

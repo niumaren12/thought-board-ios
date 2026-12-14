@@ -236,7 +236,8 @@ final class VoiceCaptureTests: XCTestCase {
         capture.press(.ended)
         XCTAssertEqual(capture.draft.source, .typed)
         XCTAssertEqual(capture.draft.text, "打字")
-        XCTAssertNil(try file.load())
+        XCTAssertEqual(try file.load()?.text, "打字")
+        XCTAssertEqual(try file.load()?.source, .typed)
     }
 
     func testMinorMotionSlideBackOrSystemInterruptionKeepsSpeech() async throws {
@@ -583,7 +584,7 @@ final class VoiceCaptureTests: XCTestCase {
         XCTAssertNil(try legacy.load())
     }
 
-    func testTypingSavesWithTypedSourceAndNoSpeechDraftFile() throws {
+    func testTypingFlushesBeforeBackgroundAndSendRemovesDraft() throws {
         var saved: VoiceCaptureDraft?
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
@@ -594,7 +595,14 @@ final class VoiceCaptureTests: XCTestCase {
         capture.updateText("纯文字")
         XCTAssertTrue(capture.canSave)
         XCTAssertNil(try file.load())
+        capture.sceneInactive(background: true)
+        let reopened = VoiceCaptureState(projectID: nil, service: FakeSpeechCapture(), file: file)
+        reopened.open()
+        XCTAssertEqual(reopened.draft.text, "纯文字")
+        XCTAssertEqual(reopened.draft.source, .typed)
+        capture.sceneActive()
         XCTAssertTrue(capture.confirmSave())
+        XCTAssertNil(try file.load())
         XCTAssertEqual(saved?.source, .typed)
         XCTAssertEqual(saved?.text, "纯文字")
     }
@@ -813,6 +821,7 @@ final class VoiceCaptureTests: XCTestCase {
                                                      hardCaptureTimeout: .milliseconds(1_320))
             capture.beginQuickCapture(pauseAutoStop: pauseAutoStop)
             await waitUntil { capture.phase == .recording }
+            await waitUntil { capture.secondsLeft != nil }
             for index in 1...6 where capture.phase == .recording {
                 speech.emit(.transcript(.init(text: String(repeating: "字", count: index))))
                 try await Task.sleep(for: .milliseconds(260))
@@ -825,6 +834,7 @@ final class VoiceCaptureTests: XCTestCase {
             callback(.timedOut)
             XCTAssertEqual(speech.automaticStops, 1)
             XCTAssertEqual(try file.load()?.text, "到时收到的最后文字")
+            XCTAssertNil(capture.secondsLeft)
             XCTAssertEqual(capture.notice, "已到单次录音上限，草稿已保留，可再次开麦。")
         }
     }
@@ -944,6 +954,8 @@ final class VoiceCaptureTests: XCTestCase {
         capture.updateText("原来的内容")
         capture.beginQuickCapture()
         await waitUntil { capture.phase == .recording }
+        XCTAssertEqual(try file.load()?.source, .typed)
+        try file.remove() // 只在隔离目录中模拟草稿路径不可写
         try FileManager.default.createDirectory(at: draftURL, withIntermediateDirectories: true)
 
         speech.emit(.transcript(.init(text: "本次补充")))
@@ -978,6 +990,8 @@ final class VoiceCaptureTests: XCTestCase {
             await waitUntil { capture.phase == .recording }
             let draftID = capture.draft.id
             if blocksDraftWrite {
+                XCTAssertEqual(try file.load()?.source, .typed)
+                try file.remove() // 只在隔离目录中模拟草稿路径不可写
                 try FileManager.default.createDirectory(at: draftURL, withIntermediateDirectories: true)
             }
             speech.emit(.transcript(.init(text: "本次转写")))
@@ -1040,7 +1054,8 @@ final class VoiceCaptureTests: XCTestCase {
         capture.cancelQuickCapture()
         XCTAssertEqual(capture.draft.text, "已经打过的字")
         XCTAssertEqual(capture.draft.source, .typed)
-        XCTAssertNil(try file.load())
+        XCTAssertEqual(try file.load()?.text, "已经打过的字")
+        XCTAssertEqual(try file.load()?.source, .typed)
     }
 
     /// 来电和切到后台共用停止路径，重建状态仍能读回转写且不会续录。
@@ -1088,6 +1103,24 @@ final class VoiceCaptureTests: XCTestCase {
     }
 
     /// 草稿和录音服务都在进程内隔离，测试无需麦克风及系统权限。
+    func testUndoDictationPreservesTypedDraftAndExpiresAfterEdit() async throws {
+        let (capture, speech, file) = try fixture()
+        capture.open()
+        capture.updateText("原稿")
+        for n in 0...1 {
+            capture.beginQuickCapture()
+            await waitUntil { capture.phase == .recording }
+            speech.emit(.transcript(.init(text: "语音")))
+            capture.endQuickCapture()
+            speech.emit(.finished)
+            XCTAssertNotNil(capture.undoSpeech)
+            if n == 1 { capture.updateText("补充") }
+            capture.undoLastSpeech()
+            XCTAssertEqual(try file.load()?.text, n == 0 ? "原稿" : "补充")
+            XCTAssertNil(capture.undoSpeech)
+        }
+    }
+
     private func fixture(projectID: UUID? = nil, timeout: Duration = .seconds(2),
                          noticeDelay: Duration = VoiceCaptureState.QuickCaptureTiming.noTranscriptNoticeDelay,
                          noTranscriptTimeout: Duration = VoiceCaptureState.QuickCaptureTiming.noTranscriptTimeout,

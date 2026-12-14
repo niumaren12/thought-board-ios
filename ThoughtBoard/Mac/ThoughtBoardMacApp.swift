@@ -25,6 +25,8 @@ struct ThoughtBoardMacApp: App {
             .task { if session == nil && failure == nil { open() } }
         }
         .defaultSize(width: 1020, height: 630)
+        // 让 ⌘N 新建念头，避免两个编辑窗口同时写同一条本机草稿。
+        .commands { CommandGroup(replacing: .newItem) {} }
     }
 
     /// 调试样本使用独立的数据库入口，普通启动只打开 Mac 自己的库。

@@ -5,11 +5,16 @@ struct IdeaEditSheet: View {
     let idea: IdeaRecord
     let projects: [ProjectRecord]
     let schedule: () -> Void
-    var onSave: (String, UUID?) throws -> Void
+    var onSave: (IdeaRecord, String, UUID?) throws -> Void
     var onClose: () -> Void
 
     @State private var capture: VoiceCaptureState
     @State private var editor = IdeaEditorHandle()
+    @State private var restoredBase: IdeaRecord?
+    @State private var restored = false
+    @State private var draftReadable = true
+    @State private var closed = false
+    @Environment(\.scenePhase) private var scenePhase
     @State private var selected: UUID?
     @State private var confirmClosing = false
     @State private var feedback: String?
@@ -22,7 +27,7 @@ struct IdeaEditSheet: View {
     @ScaledMetric(relativeTo: .body) private var projectRowHeight: CGFloat = 44
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(idea: IdeaRecord, projects: [ProjectRecord], schedule: @escaping () -> Void, onSave: @escaping (String, UUID?) throws -> Void,
+    init(idea: IdeaRecord, projects: [ProjectRecord], schedule: @escaping () -> Void, onSave: @escaping (IdeaRecord, String, UUID?) throws -> Void,
          onClose: @escaping () -> Void) {
         self.idea = idea
         self.projects = projects
@@ -97,11 +102,24 @@ struct IdeaEditSheet: View {
         .presentationDragIndicator(.visible)
         .presentationBackground(Cosmos.surface)
         .modifier(VoiceCaptureLifecycle(capture: capture))
-        .onDisappear { capture.leave() }
+        .onAppear { restoreEdit() }
+        .task(id: text) {
+            try? await Task.sleep(for: .milliseconds(280))
+            if !Task.isCancelled { persistEdit() }
+        }
+        .onChange(of: selected) { _, _ in persistEdit() }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { persistEdit() } }
+        .onDisappear { persistEdit(); capture.leave() }
         .interactiveDismissDisabled(dirty || composing || capture.isCapturing)
         .confirmationDialog("保存这个念头的修改？", isPresented: $confirmClosing, titleVisibility: .visible) {
             if !blank && !capture.isCapturing { Button("保存修改", action: save) }
-            Button("放弃修改", role: .destructive, action: onClose)
+            Button("放弃修改", role: .destructive) {
+                do {
+                    if draftReadable { try ThoughtBoardApp.editorDrafts.remove(idea.id) }
+                    closed = true
+                    onClose()
+                } catch { feedback = "草稿未能清除，请重试。" }
+            }
             Button("继续编辑", role: .cancel) {}
         }
     }
@@ -212,12 +230,46 @@ struct IdeaEditSheet: View {
         .accessibilityIdentifier("idea-project-option")
     }
 
+    /// 从旧稿恢复时保留打开时的底稿，另一端改动后不能直接覆盖。
+    private func restoreEdit() {
+        guard !restored else { return }
+        defer { restored = true }
+        do {
+            guard let saved = try ThoughtBoardApp.editorDrafts.load(idea.id) else { return }
+            if saved.text == idea.text && saved.projectID == idea.projectID {
+                try ThoughtBoardApp.editorDrafts.remove(idea.id)
+                return
+            }
+            restoredBase = saved.original
+            capture.updateText(saved.text)
+            selected = saved.projectID
+            feedback = "已恢复上次未保存的修改。"
+        } catch {
+            draftReadable = false
+            feedback = "暂时读不到草稿，原文件已保留。"
+        }
+    }
+
+    private func persistEdit() {
+        guard restored, draftReadable, !closed else { return }
+        do {
+            if dirty {
+                try ThoughtBoardApp.editorDrafts.save(LocalEdit(id: idea.id, original: restoredBase ?? idea,
+                        text: text, title: nil, projectID: selected))
+            } else { try ThoughtBoardApp.editorDrafts.remove(idea.id) }
+        } catch { feedback = "草稿写入失败，修改暂时只保留在本页。" }
+    }
+
     /// 只在你点完成后提交正文和归属。
     private func save() {
         guard !capture.isCapturing else { return }
         editor.commitComposition(to: capture)
         guard !blank else { return }
-        do { try onSave(text, selected) } catch { feedback = error.localizedDescription }
+        do {
+            try onSave(restoredBase ?? idea, text, selected)
+            closed = true
+            if draftReadable { try? ThoughtBoardApp.editorDrafts.remove(idea.id) }
+        } catch { feedback = error.localizedDescription }
     }
     private func press(_ event: VoicePressEvent) {
         var selection: NSRange?

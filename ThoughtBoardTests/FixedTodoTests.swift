@@ -160,6 +160,7 @@ final class FixedTodoTests: XCTestCase {
         try await TodoReminders.refresh(r.todos, center: center, now: today)
         let initial = center.dates
         XCTAssertEqual(initial.count, 60)
+        XCTAssertEqual(center.horizon, initial.values.max())
         XCTAssertTrue(initial.values.contains(time))
         try await TodoReminders.refresh(r.todos, center: center, now: today)
         XCTAssertEqual(center.writes, 60)
@@ -170,6 +171,7 @@ final class FixedTodoTests: XCTestCase {
         try r.setFixedEnabled(XCTUnwrap(r.fixedTodos.first), false)
         try await TodoReminders.refresh(r.todos, center: center, now: today)
         XCTAssertEqual(center.dates.count, 1)
+        XCTAssertNil(center.horizon)
         try r.setFixedEnabled(XCTUnwrap(r.fixedTodos.first), true)
         try await TodoReminders.refresh(r.todos, center: center, now: today)
         XCTAssertEqual(center.dates.count, 60)
@@ -186,7 +188,12 @@ private final class FakeFixedCenter: TodoReminderCenter {
     var writes = 0
     var requested = false
     func allowed(request: Bool) async throws -> Bool { requested = requested || request; return true }
-    func pending() async -> [UUID: Date] { dates }
+    func pending(for todos: [IdeaRecord]) async -> [UUID: Date] { dates }
     func cancel(_ ids: Set<UUID>) { ids.forEach { dates[$0] = nil } }
-    func schedule(id: UUID, at time: Date) async throws { dates[id] = time; writes += 1 }
+    var horizon: Date?
+    func updateCoverage(until date: Date?) async throws { horizon = date }
+    func schedule(_ notice: TodoNotice, item: IdeaRecord) async throws {
+        dates[notice.id] = notice.time
+        writes += 1
+    }
 }

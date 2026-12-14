@@ -49,6 +49,7 @@ struct ProjectDetail: View {
     @State private var showsProjectActions = false
     @State private var dockHasContent = false
     @State private var actionsBarHeight: CGFloat = 44
+    @State private var confirmCopyAll = false
     @State private var copyToast: CopyToast?
     @State private var dockAvailableHeight: CGFloat = 0
     @State private var dockExpanded = false
@@ -61,9 +62,16 @@ struct ProjectDetail: View {
 
     /// 只删除弹窗出现时选定的记录，确认期间同步进来的新念头不在其中。
     private struct DeletionRequest {
-        let ids: Set<UUID>
+        let records: [UUID: IdeaRecord]
+        var ids: Set<UUID> { Set(records.keys) }
         let allIdeas: Bool
-        var waitingCount = 0
+        let waitingCount: Int
+
+        init(_ items: [IdeaRecord], allIdeas: Bool, waitingCount: Int) {
+            self.records = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            self.allIdeas = allIdeas
+            self.waitingCount = waitingCount
+        }
     }
 
     private static let deletionInk = Cosmos.color(0xBA362D)
@@ -204,14 +212,21 @@ struct ProjectDetail: View {
         ), presenting: pendingDeletion) { request in
             Button(request.allIdeas ? "删除 \(request.ids.count) 条" : "删除", role: .destructive) {
                 apply {
-                    try repository.softDeleteIdeas(request.ids, in: project.id, ordinaryOnly: request.allIdeas, protectWaiting: true)
+                    try repository.softDeleteIdeas(request.ids, in: project.id, ordinaryOnly: request.allIdeas,
+                                                   protectWaiting: true, confirmed: request.records)
                     cancelSelection()
                 }
             }
             Button("取消", role: .cancel) {}
         } message: { request in
-            Text((request.waitingCount > 0 ? "「等等」里的 \(request.waitingCount) 条会保留。\n" : "")
+            let extras = request.records.values.filter { $0.entryKind != .idea }
+            Text((extras.isEmpty ? "" : "其中有 \(extras.filter { $0.entryKind == .todo }.count) 条待办、\(extras.filter { $0.entryKind == .memo }.count) 条备忘录。\n")
+                 + (request.waitingCount > 0 ? "「等等」里的 \(request.waitingCount) 条会保留。\n" : "")
                  + "删除的念头可以在「已删除」中恢复。")
+        }
+        .confirmationDialog("复制全部会包含「等等」和已删除的内容。", isPresented: $confirmCopyAll, titleVisibility: .visible) {
+            Button("确认复制全部") { copyProject(.all) }.accessibilityIdentifier("confirm-copy-all")
+            Button("取消", role: .cancel) {}
         }
         .alert("彻底删除这个念头？", isPresented: Binding(
             get: { purging != nil }, set: { if !$0 { purging = nil } }
@@ -302,22 +317,23 @@ struct ProjectDetail: View {
         }
     }
 
-    /// 全选以当前有效项为准，删除以确认时的稳定标识为准。
+    /// 全选仅包含普通念头，保留已单独勾选的待办与备忘录。确认时复核整条记录。
     private func batchBar(active: [IdeaRecord], selection: Set<UUID>) -> some View {
         let available = Set(active.filter { !$0.isWaiting }.map(\.id))
         let selected = selection.intersection(available)
-        let allSelected = !available.isEmpty && selected == available
+        let ordinary = Set(active.filter { $0.entryKind == .idea && !$0.isWaiting }.map(\.id))
+        let allSelected = !selected.isEmpty && ordinary.isSubset(of: selected)
         return HStack(spacing: 8) {
             Text("已选 \(selected.count)").font(CosmosType.font(15)).foregroundStyle(Cosmos.ink)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Button { batchSelection = allSelected ? [] : available } label: {
+            Button { batchSelection = allSelected ? [] : selected.union(ordinary) } label: {
                 Text(allSelected ? "取消全选" : "全选")
                     .font(CosmosType.font(15)).foregroundStyle(Cosmos.ink)
                     .frame(minWidth: 44, minHeight: 44)
             }
-            .disabled(available.isEmpty)
+            .disabled(ordinary.isEmpty && selected.isEmpty)
             .accessibilityIdentifier("project-batch-toggle-all")
-            Button { pendingDeletion = DeletionRequest(ids: selected, allIdeas: false, waitingCount: active.count - available.count) } label: {
+            Button { pendingDeletion = DeletionRequest(active.filter { selected.contains($0.id) }, allIdeas: false, waitingCount: active.count - available.count) } label: {
                 Text("删除").font(CosmosType.font(15))
                     .foregroundStyle(selected.isEmpty ? Cosmos.secondary : Self.deletionInk)
                     .frame(minWidth: 44, minHeight: 44)
@@ -356,7 +372,7 @@ struct ProjectDetail: View {
                     onEditProject()
                 }
                 projectMenuItem("复制全部", icon: "doc.on.doc.fill", id: "copy-project-all") {
-                    copyProject(.all)
+                    confirmCopyAll = true
                 }
                 .accessibilityHint("包含已删除的念头")
             }
@@ -682,7 +698,7 @@ struct ProjectDetail: View {
             Spacer(minLength: 0)
             Button {
                 swipeReveal = nil
-                pendingDeletion = DeletionRequest(ids: Set(active.map(\.id)), allIdeas: true, waitingCount: waitingCount)
+                pendingDeletion = DeletionRequest(active, allIdeas: true, waitingCount: waitingCount)
             } label: {
                 Text("删除所有念头")
                     .foregroundStyle(active.isEmpty ? Cosmos.secondary : Self.deletionInk)
@@ -709,7 +725,9 @@ struct ProjectDetail: View {
     private func copyProject(_ scope: ProjectCopyScope) {
         let content = repository.copyContent(for: project, scope: scope)
         UIPasteboard.general.string = content.text
-        let toast = CopyToast(text: "已复制 \(content.count) 条念头")
+        let excluded = scope == .active ? repository.activeIdeas(in: project.id).filter(\.isWaiting).count : 0
+        let toast = CopyToast(text: excluded == 0 ? "已复制 \(content.count) 条念头" :
+            "已复制 \(content.count) 条，跳过「等等」\(excluded) 条")
         copyToast = toast
         AccessibilityNotification.Announcement(toast.text).post()
     }

@@ -87,7 +87,9 @@ final class ThoughtBoardUITests: XCTestCase {
         let source = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "第01条，")).firstMatch
         let target = app.buttons["project-waiting"]
         XCTAssertTrue(target.waitForExistence(timeout: 5))
-        source.press(forDuration: 0.8, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 0.45)
+        source.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
+            .press(forDuration: 0.8, thenDragTo: target.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)),
+                   withVelocity: .slow, thenHoldForDuration: 0.45)
         let waiting = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "等等，")).firstMatch
         XCTAssertTrue(waiting.waitForExistence(timeout: 5))
         openProjectSelection(in: app)
@@ -120,7 +122,7 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertTrue(waiting.waitForExistence(timeout: 6))
         capture("C-等等", in: app)
         app.buttons["copy-project-active"].tap()
-        XCTAssertTrue(app.staticTexts["已复制 2 条念头"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["已复制 2 条，跳过「等等」1 条"].waitForExistence(timeout: 6))
         target.tap()
         XCTAssertTrue(waiting.waitForNonExistence(timeout: 6))
         target.tap()
@@ -285,6 +287,27 @@ final class ThoughtBoardUITests: XCTestCase {
 
 
     /// 连续两周向前翻、反向翻、回到今天并核对周和月的数字。
+    func testSwipeTodoToTomorrowAndUndo() {
+        continueAfterFailure = false
+        let app = launchList(sample: "calendar")
+        let tab = app.buttons["tab-todos"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 8))
+        tab.tap()
+        let row = app.buttons.matching(identifier: "todo-row").matching(
+            NSPredicate(format: "label CONTAINS %@", "量一下书房的窗户")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 6))
+        let from = row.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5))
+        from.press(forDuration: 0.08, thenDragTo: from.withOffset(CGVector(dx: -95, dy: 0)))
+        let tomorrow = app.buttons["todo-tomorrow"]
+        XCTAssertTrue(tomorrow.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        XCTAssertFalse(app.textViews["idea-editor"].exists)
+        capture("顺延待办", in: app)
+        tomorrow.tap()
+        XCTAssertTrue(row.waitForNonExistence(timeout: 4))
+        app.buttons["撤销"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 4))
+    }
+
     func testContinuousWeeksMonthCountsAndReturnToToday() throws {
         continueAfterFailure = false
         let app = launchList(sample: "calendar")
@@ -690,12 +713,60 @@ final class ThoughtBoardUITests: XCTestCase {
     }
 
     /// 搜索初次聚焦，显示两类空状态，打开并返回现有编辑页后保留结果。
+    /// 冷启动时输入框可能已显示，但系统仍在加载键盘。确认实际焦点后才发按键。
+    private func focusHomeInput(_ app: XCUIApplication) -> XCUIElement {
+        let input = app.textViews["idea-input"]
+        XCTAssertTrue(input.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        let focused = app.textViews.matching(identifier: "idea-input")
+            .matching(NSPredicate(format: "hasKeyboardFocus == true")).firstMatch
+        if !focused.exists { input.tap() }
+        if !focused.waitForExistence(timeout: 6) { input.tap() }
+        XCTAssertTrue(focused.waitForExistence(timeout: 8))
+        return input
+    }
+
+    func testKeyboardDraftRestoresWithoutSendingOnRelaunch() {
+        continueAfterFailure = false
+        let app = launchList()
+        let input = focusHomeInput(app)
+        input.typeText("pending draft")
+        XCUIDevice.shared.press(.home)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        XCTAssertEqual(input.value as? String, "pending draft")
+        XCTAssertEqual(homeIdeas(app).count, 0)
+    }
+
+    func testFilterSearchCopyAndClearRecentTerms() {
+        continueAfterFailure = false
+        let app = launchList()
+        let input = focusHomeInput(app)
+        input.typeText("coffee and milk")
+        app.buttons["save-text"].tap()
+        app.buttons["home-search"].tap()
+        let query = app.textFields["search-query"]
+        XCTAssertTrue(query.waitForExistence(timeout: 6))
+        query.tap()
+        query.typeText("milk coffee")
+        let filters = app.segmentedControls["search-filter"]
+        filters.buttons["待办"].tap()
+        XCTAssertTrue(app.staticTexts["没有找到相关内容"].waitForExistence(timeout: 4))
+        filters.buttons["念头"].tap()
+        let copy = app.buttons["search-copy"]
+        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        copy.tap()
+        XCTAssertTrue(app.staticTexts["已复制"].waitForExistence(timeout: 4))
+        app.buttons["清空搜索"].tap()
+        XCTAssertTrue(app.buttons["milk coffee"].waitForExistence(timeout: 4))
+        app.buttons["清除最近搜索"].tap()
+        XCTAssertTrue(app.staticTexts["搜项目、念头、待办和备忘录"].waitForExistence(timeout: 4))
+    }
+
     func testSearchIdeasOpensExistingEditorAndKeepsQuery() {
         continueAfterFailure = false
         let app = launchList()
-        let input = app.textViews["idea-input"]
-        XCTAssertTrue(input.waitForExistence(timeout: 5))
-        input.tap()
+        let input = focusHomeInput(app)
         input.typeText("coffee note")
         app.buttons["save-text"].tap()
 
@@ -1114,6 +1185,23 @@ final class ThoughtBoardUITests: XCTestCase {
     }
 
     /// 长按切换手动置顶，首项和钉图标在同一份隔离数据库重开后保持。
+    func testDragProjectTabPersistsAcrossLaunch() {
+        continueAfterFailure = false
+        let app = launchList(sample: "1")
+        let projects = homeProjects(app)
+        let first = projects.element(boundBy: 0)
+        let second = projects.element(boundBy: 1)
+        XCTAssertTrue(second.waitForExistence(timeout: 8))
+        revealTab(app, element: second)
+        let expected = second.label
+        second.press(forDuration: 0.7, thenDragTo: first)
+        XCTAssertEqual(first.label, expected)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        XCTAssertEqual(first.label, expected)
+    }
+
     func testHomeProjectPinAndUnpin() {
         continueAfterFailure = false
         let app = launchList(sample: "home-notes")
@@ -1162,6 +1250,7 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertTrue(first.waitForExistence(timeout: 6))
         XCTAssertEqual(study.value as? String, "3 个念头")
         XCTAssertEqual(homeIdeas(app).count, 4)
+        let order = projects.allElementsBoundByIndex.map(\.label)
         capture("拖放01-横向标签及未归类", in: app)
 
         let sourceLabel = first.label
@@ -1169,13 +1258,13 @@ final class ThoughtBoardUITests: XCTestCase {
             .press(forDuration: 0.8, thenDragTo: study.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)),
                    withVelocity: .slow, thenHoldForDuration: 1.25)
         let sorted = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            projects.firstMatch.label == "书房" && study.value as? String == "4 个念头"
+            projects.allElementsBoundByIndex.map(\.label) == order && study.value as? String == "4 个念头"
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [sorted], timeout: 6), .completed)
         XCTAssertFalse(app.buttons[sourceLabel].exists)
         XCTAssertFalse(app.textViews["idea-editor"].exists)
         XCTAssertEqual(homeIdeas(app).count, 3)
-        capture("拖放02-书房计数增加并排第一", in: app)
+        capture("拖放02-书房计数增加且标签位置不变", in: app)
 
         XCTAssertTrue(named(projects, "周末").exists)
         shortSwipe(homeIdeas(app).firstMatch, right: true)
@@ -1186,10 +1275,10 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertTrue(weekend.waitForExistence(timeout: 4))
         capture("拖放03-右滑打开全部项目", in: app)
         weekend.tap()
-        XCTAssertEqual(projects.firstMatch.label, "周末")
+        XCTAssertEqual(projects.allElementsBoundByIndex.map(\.label), order)
         XCTAssertEqual(named(projects, "周末").value as? String, "2 个念头")
         XCTAssertEqual(homeIdeas(app).count, 2)
-        capture("拖放04-非前四项目归类后置顶", in: app)
+        capture("拖放04-归类后保留标签顺序", in: app)
     }
 
     func testProjectPanelBackAndCloseNeverRevealSwipeDelete() {
@@ -1230,7 +1319,7 @@ final class ThoughtBoardUITests: XCTestCase {
                    withVelocity: .slow, thenHoldForDuration: 1.25)
         let undo = app.buttons["撤销"]
         XCTAssertTrue(undo.waitForExistence(timeout: 4))
-        XCTAssertEqual(projects.firstMatch.label, "书房")
+        XCTAssertEqual(projects.firstMatch.label, firstProject)
         XCTAssertEqual(study.value as? String, "4 个念头")
         capture("归类01-拖放后提示可撤销", in: app)
         undo.tap()
@@ -1242,6 +1331,7 @@ final class ThoughtBoardUITests: XCTestCase {
         selectUnassigned(app)
         XCTAssertTrue(app.buttons[sourceLabel].waitForExistence(timeout: 6))
         XCTAssertEqual(study.value as? String, "3 个念头")
+        XCTAssertEqual(projects.firstMatch.label, firstProject)
         capture("归类02-撤销并重开后念头回到未归类", in: app)
     }
 
@@ -2066,6 +2156,7 @@ final class ThoughtBoardUITests: XCTestCase {
         fflush(stdout)
         Thread.sleep(forTimeInterval: 5)
         app.buttons["copy-project-all"].tap()
+        app.sheets.buttons.matching(identifier: "confirm-copy-all").firstMatch.tap()
         XCTAssertTrue(app.staticTexts["已复制 4 条念头"].waitForExistence(timeout: 3))
         print("DELTA_CLIPBOARD_AFTER_SELECTION")
         fflush(stdout)
@@ -2210,6 +2301,7 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertTrue(all.waitForExistence(timeout: 4))
         capture("项目更多操作与复制全部", in: app)
         all.tap()
+        app.sheets.buttons.matching(identifier: "confirm-copy-all").firstMatch.tap()
         XCTAssertTrue(app.staticTexts["已复制 4 条念头"].waitForExistence(timeout: 3))
 
         let note = "比较几家装修报价。"
@@ -2304,6 +2396,7 @@ final class ThoughtBoardUITests: XCTestCase {
         XCTAssertEqual(all.label, "复制全部")
         capture("20-更多复制选项", in: app)
         all.tap()
+        app.sheets.buttons.matching(identifier: "confirm-copy-all").firstMatch.tap()
         XCTAssertTrue(app.staticTexts["已复制 4 条念头"].waitForExistence(timeout: 3))
         XCTAssertTrue(active.waitForExistence(timeout: 4))
         XCTAssertGreaterThanOrEqual(active.frame.height, 44)

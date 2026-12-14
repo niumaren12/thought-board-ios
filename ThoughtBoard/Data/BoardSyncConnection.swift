@@ -215,10 +215,14 @@ final class BoardSyncSession {
     }
 
     /// 由前台定时器和同步入口调用，任意时刻只发送一条请求。
+    /// 无变化时减少轮询。前台恢复和本地修改仍立即发起同步。
+    private(set) var pollSeconds = 4
+
     func synchronize() {
         guard !host, outgoing == nil, let pairing, state != "两边已有资料，尚未合并" else { return }
         do {
             let request = try repository.preparePhoneSync()
+            if request.base != request.phone { pollSeconds = 4 }
             let connection = BoardSyncTransport.connection(to: pairing)
             outgoing = connection
             if lastSync == nil { state = "正在寻找 Mac" }
@@ -251,7 +255,7 @@ final class BoardSyncSession {
             let journal = try repository.syncJournal(host: host)
             conflicts = journal.conflicts
             remoteConflictCount = journal.remoteConflictCount
-            if let saved = journal.lastSync { lastSync = saved }
+            if let saved = journal.lastSync { lastSync = max(saved, lastSync ?? saved) }
             else if !paired { lastSync = nil }
         } catch { state = error.localizedDescription }
     }
@@ -393,6 +397,9 @@ final class BoardSyncSession {
                 return
             }
             try repository.applyPhoneSync(reply, for: request)
+            let idle = request.base == request.phone && request.phone == reply.board
+            pollSeconds = idle ? min(12, pollSeconds + 4) : 4
+            lastSync = .now
             refreshStatus()
             finishPhone(connection, state: "已连接 Mac")
         } catch { finishPhone(connection, state: error.localizedDescription) }
@@ -404,6 +411,7 @@ final class BoardSyncSession {
         timeout?.cancel()
         timeout = nil
         connection.cancel()
+        if state != "已连接 Mac" { pollSeconds = 4 }
         self.state = awaitingVersion ? Self.checkMac : state
         awaitingVersion = false
     }

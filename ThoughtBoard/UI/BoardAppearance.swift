@@ -109,7 +109,7 @@ struct IdeaSummary: View {
         if numbered {
             let stamp = Calendar.current.isDate(idea.createdAt, inSameDayAs: appearance.date)
                 ? time : ideaTimeLabel(idea.createdAt) + " " + time
-            return [project, stamp, idea.source == .speech ? "语音" : nil].compactMap { $0 }.joined(separator: " · ")
+            return [project, idea.isWaiting ? "等等" : nil, stamp, idea.source == .speech ? "语音" : nil].compactMap { $0 }.joined(separator: " · ")
         }
         let day = Calendar.current.isDate(idea.createdAt, inSameDayAs: appearance.date)
             ? (project == nil ? "" : "今天 ") : ideaTimeLabel(idea.createdAt) + " "
@@ -152,7 +152,7 @@ struct ListeningPage: View {
                     .foregroundStyle(appearance.accent).bold()
                     .accessibilityIdentifier("voice-quick-status")
                 if capture.phase == .recording {
-                    Text(hint).font(.subheadline).foregroundStyle(Cosmos.secondary).lineLimit(2)
+                    Text(capture.secondsLeft.map { "还剩 \($0) 秒" } ?? hint).font(.subheadline).foregroundStyle(Cosmos.secondary).lineLimit(2)
                 }
                 Spacer(minLength: 0)
             }

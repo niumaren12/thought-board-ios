@@ -16,6 +16,9 @@ struct BoardView: View {
     @State private var showsMenu = false
     @State private var homeReveal: ProjectSwipeReveal?
     @State private var homeDragScope = UUID()
+    @State private var tabOrder: [UUID] = []
+    @State private var tabFrames: [UUID: CGRect] = [:]
+    @State private var movingTab: UUID?
     @State private var homeDropProject: UUID?
     @State private var voice: VoiceCaptureState?
     @State private var homeCapture: VoiceCaptureState?
@@ -43,6 +46,13 @@ struct BoardView: View {
     @State private var queuedNotices: [Notice] = []
     @State private var exportDocument: BoardExportDocument?
     @State private var showingExporter = false
+    @AppStorage(PhoneReminderCenter.previewKey) private var previewText = false
+    private let reminders = TodoNotificationRouter.shared
+
+    private var readyForNotice: UUID? {
+        guard scenePhase == .active, route == nil, !showingExporter, voice?.isCapturing != true else { return nil }
+        return reminders.queue.first?.id
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -86,7 +96,7 @@ struct BoardView: View {
             sync.load()
             while !Task.isCancelled {
                 sync.synchronize()
-                try? await Task.sleep(for: .seconds(4))
+                try? await Task.sleep(for: .seconds(sync.pollSeconds))
             }
         }
         .onChange(of: repository.contentRevision) { _, _ in
@@ -128,14 +138,19 @@ struct BoardView: View {
                 try? await Task.sleep(for: .seconds(max(1, end.timeIntervalSinceNow)))
             }
         }
-        .task(id: "\(scenePhase == .active)-\(repository.contentRevision)-\(TodoPlan.key(appearance.date))") {
+        .onChange(of: readyForNotice, initial: true) { _, id in
+            if let id, reminders.queue.first?.id == id { handleReminder(reminders.queue.removeFirst()) }
+        }
+        .task(id: "\(previewText)-\(scenePhase == .active)-\(repository.contentRevision)-\(TodoPlan.key(appearance.date))") {
             guard scenePhase == .active, ProcessInfo.processInfo.environment["THOUGHT_BOARD_UI_TEST_STORE"] == nil else { return }
             do {
                 try await TodoReminders.refresh(repository.todos, center: PhoneReminderCenter())
             } catch is CancellationError {
                 return
+            } catch BoardRepositoryError.notificationsOff {
+                show(BoardRepositoryError.notificationsOff.localizedDescription)
             } catch {
-                show("提醒未能安排，请检查通知权限。待办已保留。")
+                show("待办已保留，部分提醒未排入。请稍后重新打开小念头。")
             }
         }
         .task(id: notice?.id) {
@@ -347,15 +362,44 @@ struct BoardView: View {
         }
     }
 
+    /// 只在本机保存标签顺序，不向另一台设备写项目时间。置顶仍按原有置顶时间排在前面。
+    private var tabPreference: String {
+        "board.tabOrder." + (ProcessInfo.processInfo.environment["THOUGHT_BOARD_UI_TEST_STORE"] ?? "local")
+    }
+
+    private var tabs: [ProjectRecord] {
+        ProjectTabs.sorted(repository.projects, order: tabOrder)
+    }
+
+    private func saveTabs(_ ids: [UUID]) {
+        tabOrder = ids
+        UserDefaults.standard.set(ids.map(\.uuidString), forKey: tabPreference)
+    }
+
+    private func finishTabDrag(_ project: ProjectRecord, targetX: CGFloat?) {
+        homeReveal = nil
+        guard let targetX else {
+            homeCardMenu = project.id
+            return
+        }
+        let group = tabs.filter { $0.pinnedAt == nil }
+        guard project.pinnedAt == nil,
+              let target = group.min(by: {
+                  abs((tabFrames[$0.id]?.midX ?? .infinity) - targetX)
+                  < abs((tabFrames[$1.id]?.midX ?? .infinity) - targetX)
+              }) else { show("请先取消置顶再拖动。"); return }
+        saveTabs(ProjectTabs.move(project.id, to: target.id, in: tabOrder))
+    }
+
     private var projectTabs: some View {
-        let counts = Dictionary(grouping: repository.ideas.filter { $0.deletedAt == nil }, by: \.projectID)
+        let counts = repository.activeCounts
         return ScrollViewReader { proxy in
             ScrollView(.horizontal) {
                 HStack(spacing: 16) {
                     scopeTab("全部", unassigned: false)
                     scopeTab("未归类", unassigned: true)
-                    ForEach(repository.projects) { project in
-                        homeProjectCard(project, count: counts[project.id]?.count ?? 0)
+                    ForEach(tabs) { project in
+                        homeProjectCard(project, count: counts[project.id] ?? 0)
                     }
                     RoundControl(icon: "plus", label: "新建项目", size: 44) { route = .project(nil) }
                         .accessibilityIdentifier("home-new-project")
@@ -369,7 +413,11 @@ struct BoardView: View {
                     proxy.scrollTo(value, anchor: value == .all ? .leading : .center)
                 }
             }
-            .onChange(of: repository.projects.first?.id) { _, _ in
+            .onChange(of: repository.projects.map(\.id), initial: true) { _, ids in
+                guard !ids.isEmpty else { return }
+                let stored = UserDefaults.standard.stringArray(forKey: tabPreference)?.compactMap(UUID.init(uuidString:)) ?? []
+                let updated = ProjectTabs.reconcile(stored, with: ids)
+                if tabOrder != updated { saveTabs(updated) }
                 proxy.scrollTo(scope, anchor: scope == .all ? .leading : .center)
             }
         }
@@ -413,15 +461,13 @@ struct BoardView: View {
             }
         }
         .contentShape(Rectangle())
-        .gesture(LongPressGesture().exclusively(before: TapGesture()).onEnded { action in
-            switch action {
-            case .first:
-                homeReveal = nil
-                homeCardMenu = project.id
-            case .second:
-                open()
-            }
-        })
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { tabFrames[project.id] = $0 }
+        .scaleEffect(movingTab == project.id ? 1.06 : 1)
+        .overlay {
+            TabTouchSurface(tap: open, holding: { held in
+                movingTab = held ? project.id : nil
+            }, release: { x in finishTabDrag(project, targetX: x) })
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isButton)
         .id(IdeaScope.project(project.id))
@@ -569,7 +615,7 @@ struct BoardView: View {
         guard abs(distance) >= 52, path.isEmpty, route == nil, !showsMenu, homeCardMenu == nil,
               writingCapture?.isCapturing != true, !homeDockExpanded else { return }
         homeReveal = nil
-        let order: [IdeaScope] = [.all, .unassigned] + repository.projects.map { .project($0.id) }
+        let order: [IdeaScope] = [.all, .unassigned] + tabs.map { .project($0.id) }
         guard let index = order.firstIndex(of: scope) else { return }
         swipingForward = distance < 0
         let next = index + (swipingForward ? 1 : -1)
@@ -714,6 +760,39 @@ struct BoardView: View {
     }
 
     /// 固定打开时的快照，远端刷新不能覆盖还在编辑的正文。
+    /// 锁屏上的旧操作不能撤销完成、修改已改期任务，或覆盖编辑中的草稿。
+    private func handleReminder(_ response: TodoNotificationRouter.Response) {
+        let notice = response.notice
+        guard let item = repository.todos.first(where: { $0.id == notice.itemID }) else {
+            show("这条待办已移除。")
+            return
+        }
+        switch response.action {
+        case TodoNotificationRouter.complete, TodoNotificationRouter.tenMinutes, TodoNotificationRouter.tomorrow:
+            guard notice.matches(item) else { show("这条待办已完成或安排已变更。"); return }
+            if response.action == TodoNotificationRouter.complete {
+                do {
+                    if item.isRoutine { try repository.toggleFixed(item, on: notice.occurrence) }
+                    else { try repository.toggleDone(item) }
+                    show("已完成待办")
+                } catch { show(error.localizedDescription) }
+            } else {
+                let tomorrow = response.action == TodoNotificationRouter.tomorrow
+                Task {
+                    do {
+                        try await PhoneReminderCenter().remindAgain(notice, item: item, tomorrow: tomorrow)
+                        show(tomorrow ? "明天再提醒" : "10 分钟后再提醒")
+                    } catch { show(error.localizedDescription) }
+                }
+            }
+        default:
+            showsMenu = false
+            path = []
+            page = .todos
+            openIdea(item.id)
+        }
+    }
+
     private func openIdea(_ id: UUID) {
         editingIdea = repository.ideas.first { $0.id == id && $0.deletedAt == nil }
         if let editingIdea {
@@ -746,8 +825,8 @@ struct BoardView: View {
             } else if let idea = editingIdea, idea.id == id {
                 IdeaEditSheet(idea: idea, projects: repository.projects, schedule: {
                     route = .schedule(TodoRequest([idea]))
-                }) { text, projectID in
-                    try repository.saveEditedIdea(idea, text: text, projectID: projectID, host: false)
+                }) { original, text, projectID in
+                    try repository.saveEditedIdea(original, text: text, projectID: projectID, host: false)
                     sync?.refreshStatus()
                     if sync?.conflicts.isEmpty == false {
                         show("有同步冲突，请在「局域网同步」选择保留的版本。")
@@ -875,6 +954,53 @@ private enum BoardRoute: Identifiable {
         case .project(let id): "project-\(id?.uuidString ?? "new")"
         case .about: "about"
         case .sync: "sync"
+        }
+    }
+}
+
+/// 与系统滚动视图共用手势仲裁。移动超过 8 点时长按失败，横滑直接交给滚动视图。
+/// 按稳后通过同一个长按识别器读取松手位置，无需零距离拖动手势拦截滚动。
+private struct TabTouchSurface: UIViewRepresentable {
+    let tap: () -> Void
+    let holding: (Bool) -> Void
+    let release: (CGFloat?) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        let press = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.press(_:)))
+        press.minimumPressDuration = 0.4
+        press.allowableMovement = 8
+        let click = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.click))
+        click.require(toFail: press)
+        view.addGestureRecognizer(press)
+        view.addGestureRecognizer(click)
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) { context.coordinator.surface = self }
+
+    @MainActor final class Coordinator: NSObject {
+        var surface: TabTouchSurface
+        private var startX: CGFloat = 0
+        init(_ surface: TabTouchSurface) { self.surface = surface }
+
+        @objc func click() { surface.tap() }
+
+        @objc func press(_ sender: UILongPressGestureRecognizer) {
+            let x = sender.location(in: nil).x
+            switch sender.state {
+            case .began:
+                startX = x
+                surface.holding(true)
+            case .ended:
+                surface.holding(false)
+                surface.release(abs(x - startX) > 12 ? x : nil)
+            case .failed, .cancelled:
+                surface.holding(false)
+            default: break
+            }
         }
     }
 }

@@ -154,6 +154,7 @@ struct BoardMenu: View {
 struct BoardSettings: View {
     @Environment(BoardAppearance.self) private var appearance
     @Environment(\.dismiss) private var dismiss
+    @AppStorage(PhoneReminderCenter.previewKey) private var previewText = false
     @Binding var pauseAutoStop: Bool
     let sync: BoardSyncSession?
     let action: (LocalMenuAction) -> Void
@@ -179,6 +180,10 @@ struct BoardSettings: View {
                         link("启用语音快记", action: .authorizeVoice)
                             .accessibilityHint("提前授权麦克风和语音识别，方便直接录音")
                             .accessibilityIdentifier("menu-authorize-voice")
+                    }
+                    section("待办提醒") {
+                        setting("显示待办正文", "开启后，锁屏通知可能显示待办内容", isOn: $previewText)
+                            .accessibilityIdentifier("settings-reminder-preview")
                     }
                     section("数据") {
                         link("导出数据", action: .export).accessibilityIdentifier("settings-export")

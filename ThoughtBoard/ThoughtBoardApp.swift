@@ -8,7 +8,10 @@ struct ThoughtBoardApp: App {
     @State private var failed = false
     private let quickCapture = QuickCaptureEntry.shared
 
-    init() { CosmosType.registerFonts() }
+    init() {
+        CosmosType.registerFonts()
+        if Self.testDirectory == nil { TodoNotificationRouter.shared.register() }
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -51,6 +54,11 @@ struct ThoughtBoardApp: App {
     }
 
     /// 旧首页草稿与项目草稿沿用原路径，测试环境使用对应的临时目录。
+    static var editorDrafts: LocalEdits {
+        LocalEdits(directory: (testDirectory ?? URL.applicationSupportDirectory)
+            .appending(path: "VoiceCapture/Edits", directoryHint: .isDirectory))
+    }
+
     static func draftFile(projectID: UUID?) -> VoiceCaptureDraftFile {
         if let directory = testDirectory {
             let name = projectID.map { "VoiceDraft-" + $0.uuidString + ".json" } ?? "VoiceDraft.json"

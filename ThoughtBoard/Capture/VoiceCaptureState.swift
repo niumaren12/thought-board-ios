@@ -154,6 +154,10 @@ final class VoiceCaptureState {
     @ObservationIgnored private let hardCaptureTimeout: Duration
     @ObservationIgnored private var reachedHardLimit = false
     @ObservationIgnored private var authorizingQuickCapture = false
+    @ObservationIgnored private var pendingTyping: Task<Void, Never>?
+    private(set) var undoSpeech: VoiceCaptureDraft?
+    private(set) var secondsLeft: Int?
+    @ObservationIgnored private var countdown: Task<Void, Never>?
     private var quickBaseline: VoiceCaptureDraft?
     @ObservationIgnored private var holdBaseline: VoiceCaptureDraft?
     private(set) var cancelArmed = false
@@ -344,13 +348,14 @@ final class VoiceCaptureState {
 
     /// 仅用户主动取消才回退，系统中断或丢失触点仍保留已经转写的文字。
     private func restoreBeforeRecording(_ original: VoiceCaptureDraft) {
-        let hadSpeech = original.source == .speech
-            && !original.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        pendingTyping?.cancel()
+        let hadDraft = !original.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         do {
-            if hadSpeech { try file?.save(original) }
+            if hadDraft { try file?.save(original) }
             else if lastPersistedText != nil { try file?.remove() }
             draft = original
-            lastPersistedText = hadSpeech ? original.text : nil
+            lastPersistedText = hadDraft ? original.text : nil
+            undoSpeech = nil
             dictatedCaret = nil
             draftWriteFailed = false
             stop(phase: hasText ? .editing : .idle)
@@ -359,7 +364,12 @@ final class VoiceCaptureState {
         }
     }
 
-    /// 权限弹窗会接管当前按压，授权后等下一次明确操作再开麦。
+    /// 撤销刚刚结束的一次语音。用户手动改字后立即失效。
+    func undoLastSpeech() {
+        guard !isCapturing, let original = undoSpeech else { return }
+        restoreBeforeRecording(original)
+    }
+
     private func beginPress(_ press: PendingPress) {
         if phase == .draftUnavailable, !hasText { open() }
         if phase == .saved || phase == .closed { open() }
@@ -372,6 +382,7 @@ final class VoiceCaptureState {
         }
         dictatedCaret = nil
         holdBaseline = isQuickCapture || press.accessible ? nil : draft
+        flushTyping()
         pressActive = true
         accessibilityRecording = press.accessible
         let requestID = UUID()
@@ -441,6 +452,13 @@ final class VoiceCaptureState {
         }
         guard quickCapture else { return }
         let hardLimitAt = startedAt + hardCaptureTimeout
+        countdown = Task { [weak self] in
+            for second in (1...5).reversed() {
+                try? await clock.sleep(until: hardLimitAt - .seconds(second))
+                guard !Task.isCancelled, self?.recognitionID == id else { return }
+                self?.secondsLeft = second
+            }
+        }
         hardLimitTimer = Task { [weak self] in
             try? await clock.sleep(until: hardLimitAt)
             guard !Task.isCancelled, let self, self.recognitionID == id else { return }
@@ -467,6 +485,8 @@ final class VoiceCaptureState {
     }
 
     private func cancelCaptureTimers() {
+        countdown?.cancel()
+        secondsLeft = nil
         noTranscriptTimer?.cancel()
         unchangedTranscriptTimer?.cancel()
         hardLimitTimer?.cancel()
@@ -522,7 +542,25 @@ final class VoiceCaptureState {
     func updateText(_ value: String) {
         guard !isCapturing, phase != .saved, value != draft.text else { return }
         dictatedCaret = nil
-        persist(value)
+        undoSpeech = nil
+        draft.text = value
+        pendingTyping?.cancel()
+        if draft.source == .speech || value.isEmpty {
+            persist(value)
+        } else if file != nil {
+            pendingTyping = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(280))
+                if !Task.isCancelled { self?.flushTyping() }
+            }
+        }
+    }
+
+    /// 输入停顿或离开时写入本机，切换页面和开麦先保存键盘原稿。
+    private func flushTyping() {
+        pendingTyping?.cancel()
+        pendingTyping = nil
+        guard phase != .saved, phase != .closed, file != nil else { return }
+        persist(draft.text)
     }
 
     /// 仅明确确认才保存，同一草稿 ID 在重试时保持不变。
@@ -532,7 +570,9 @@ final class VoiceCaptureState {
         do {
             try write(draft)
             phase = .saved
-            if draft.source == .speech { try? file?.remove() }
+            pendingTyping?.cancel()
+            undoSpeech = nil
+            if lastPersistedText != nil { try? file?.remove() }
             return true
         } catch {
             phase = .editing
@@ -545,6 +585,8 @@ final class VoiceCaptureState {
     func discard() -> Bool {
         interrupted()
         do {
+            pendingTyping?.cancel()
+            undoSpeech = nil
             try file?.remove()
             transcript = SpeechTranscript()
             draft = VoiceCaptureDraft(id: UUID(), projectID: projectID, text: "")
@@ -572,6 +614,7 @@ final class VoiceCaptureState {
     }
 
     func interrupted() {
+        flushTyping()
         if phase == .requestingPermission, isQuickCapture {
             stop(phase: hasText ? .editing : .idle)
         } else if phase == .requestingPermission {
@@ -587,6 +630,7 @@ final class VoiceCaptureState {
     /// 离开界面后，权限结果和识别结果都不能重新开启或改变草稿。
     func leave() {
         guard ![.saved, .closed, .draftUnavailable].contains(phase) else { return }
+        flushTyping()
         stop(phase: .closed)
     }
 
@@ -607,6 +651,7 @@ final class VoiceCaptureState {
                     startUnchangedTranscriptTimer(for: id)
                 }
                 let prefix = insertion.prefix + text
+                if let baseline = quickBaseline ?? holdBaseline { undoSpeech = baseline }
                 draft.containsSpeech = true
                 dictatedCaret = prefix.utf16.count
                 persist(prefix + insertion.suffix)
@@ -690,7 +735,7 @@ final class VoiceCaptureState {
     /// 写回实际文本。清空已恢复草稿时移除原文件。
     private func persist(_ text: String, force: Bool = false) {
         draft.text = text
-        guard let file, draft.source == .speech, phase != .draftUnavailable else { return }
+        guard let file, phase != .draftUnavailable else { return }
         guard force || lastPersistedText != text else { return }
         draft.updatedAt = Date()
         do {

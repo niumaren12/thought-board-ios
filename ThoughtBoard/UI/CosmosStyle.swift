@@ -136,11 +136,24 @@ struct InputDock: View {
     private var canSend: Bool { !capture.isCapturing && (viewport.hasText || capture.canSave) }
 
     var body: some View {
-        writingSurface
+        VStack(spacing: 0) {
+            if capture.undoSpeech != nil && !capture.isCapturing {
+                HStack {
+                    if let status = capture.inlineStatus {
+                        Text(status).font(.footnote).foregroundStyle(Cosmos.accessibleInk)
+                    }
+                    Spacer()
+                    Button("撤销本次语音", action: capture.undoLastSpeech).fixedSize()
+                        .font(.footnote).foregroundStyle(secondary).frame(minHeight: 44)
+                        .accessibilityIdentifier("undo-speech")
+                }
+            }
+            writingSurface
+        }
         .padding(.horizontal, horizontalInset)
         .padding(.vertical, outerInset)
         .overlay(alignment: .topTrailing) {
-            if !capture.isQuickCapture, let status = capture.inlineStatus {
+            if !capture.isQuickCapture, capture.undoSpeech == nil || capture.isCapturing, let status = capture.inlineStatus {
                 Text(status).font(CosmosType.font(12))
                     .foregroundStyle(Cosmos.accessibleInk)
                     .padding(.horizontal, 8).padding(.vertical, 3)

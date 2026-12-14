@@ -93,6 +93,35 @@ struct TodoPlan: Equatable {
     }
 
     /// 改期时保留本地提醒时间。
+    /// 按当地日历顺延，跨夏令时也保留原来的提醒钟点。未设提醒的待办不会被打开提醒。
+    enum Shortcut { case later, tomorrow, dayAfter, monday }
+
+    static func postponed(_ item: IdeaRecord, by shortcut: Shortcut, now: Date = .now) throws -> Self {
+        guard item.entryKind == .todo, !item.isRoutine, !item.completed, item.deletedAt == nil else {
+            throw BoardRepositoryError.invalidIdeaState
+        }
+        let offset: Int
+        switch shortcut {
+        case .later:
+            let later = now.addingTimeInterval(3600)
+            guard calendar.isDate(later, inSameDayAs: now) else { throw BoardRepositoryError.invalidIdeaState }
+            let hour = calendar.component(.hour, from: later)
+            return Self(day: later, slot: hour < 12 ? .morning : hour < 18 ? .afternoon : .evening,
+                        reminder: item.reminderAt == nil ? nil : later, repeatDays: item.repeatDays)
+        case .tomorrow: offset = 1
+        case .dayAfter: offset = 2
+        case .monday: offset = 7 - (calendar.component(.weekday, from: now) + 5) % 7
+        }
+        guard let day = calendar.date(byAdding: .day, value: offset, to: calendar.startOfDay(for: now)) else {
+            throw BoardRepositoryError.invalidIdeaState
+        }
+        let reminder = item.reminderAt.flatMap { moving($0, to: day) }
+        guard item.reminderAt == nil || reminder.map({ key($0) == key(day) }) == true else {
+            throw BoardRepositoryError.invalidIdeaState
+        }
+        return Self(day: day, slot: item.timeSlot ?? .anytime, reminder: reminder, repeatDays: item.repeatDays)
+    }
+
     static func moving(_ time: Date, to day: Date) -> Date? {
         calendar.date(bySettingHour: calendar.component(.hour, from: time),
                       minute: calendar.component(.minute, from: time), second: 0, of: day)

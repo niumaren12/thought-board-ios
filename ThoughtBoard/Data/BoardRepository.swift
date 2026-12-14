@@ -58,6 +58,9 @@ final class BoardRepository {
     @ObservationIgnored private var context: ModelContext
     @ObservationIgnored private let saveContext: (ModelContext) throws -> Void
     @ObservationIgnored private var latestReorder: [UUID: UUID] = [:]
+    @ObservationIgnored private var lists: [UUID?: [IdeaRecord]] = [:]
+    @ObservationIgnored private var cachedCounts: [UUID: Int]?
+    @ObservationIgnored private var cachedSync: BoardSyncSnapshot?
     private var snapshot: Snapshot
     private(set) var contentRevision: UInt64 = 0
 
@@ -194,9 +197,24 @@ final class BoardRepository {
         }
     }
 
+    var activeCounts: [UUID: Int] {
+        let entries = snapshot.ideas
+        if let cachedCounts { return cachedCounts }
+        var counts: [UUID: Int] = [:]
+        for entry in entries where entry.deletedAt == nil {
+            if let id = entry.projectID { counts[id, default: 0] += 1 }
+        }
+        cachedCounts = counts
+        return counts
+    }
+
     /// 未编号的念头在自己的显示组中按创建时间倒序。
     func activeIdeas(in projectID: UUID?) -> [IdeaRecord] {
-        ideas.filter { $0.projectID == projectID && $0.deletedAt == nil }.sorted(by: Self.displayIdeaOrder)
+        let items = snapshot.ideas
+        if let cached = lists[projectID] { return cached }
+        let list = items.filter { $0.projectID == projectID && $0.deletedAt == nil }.sorted(by: Self.displayIdeaOrder)
+        lists[projectID] = list
+        return list
     }
 
     private static func displayIdeaOrder(_ a: IdeaRecord, _ b: IdeaRecord) -> Bool {
@@ -230,19 +248,33 @@ final class BoardRepository {
     func searchProjects(_ query: String) -> [ProjectRecord] {
         let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !keyword.isEmpty else { return [] }
-        return projects.filter { $0.name.range(of: keyword, options: Self.searchOptions) != nil }
+        let words = keyword.split(whereSeparator: \.isWhitespace)
+        return projects.filter { project in
+            words.allSatisfy { project.name.range(of: String($0), options: Self.searchOptions) != nil }
+        }
     }
 
     /// 在按创建时间倒序的快照中搜索正文，排除回收站里的念头和项目。
     func searchIdeas(_ query: String, limit: Int = .max) -> [IdeaRecord] {
         let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !keyword.isEmpty, limit > 0 else { return [] }
+        let words = keyword.split(whereSeparator: \.isWhitespace).map(String.init)
         let matches = visibleIdeas.filter { idea in
             let options = Self.searchOptions
-            return idea.text.range(of: keyword, options: options) != nil
-                || idea.title?.range(of: keyword, options: options) != nil
+            return words.allSatisfy { word in
+                idea.text.range(of: word, options: options) != nil
+                    || idea.title?.range(of: word, options: options) != nil
+            }
         }
         return Array(matches.prefix(limit))
+    }
+
+    /// 搜索结果只移动原记录，不把可能已经过期的正文写回。
+    func moveSearchResult(_ item: IdeaRecord, to target: UUID?) throws {
+        guard !item.isRoutine, try requireIdea(item.id).record == item else {
+            throw BoardRepositoryError.invalidIdeaState
+        }
+        try updateIdea(item.id, text: item.text, projectID: target)
     }
 
     private static func creationOrder(_ a: IdeaRecord, _ b: IdeaRecord) -> Bool {
@@ -366,6 +398,7 @@ final class BoardRepository {
     func createIdea(
         text: String, source: IdeaSource, projectID: UUID?, id: UUID = UUID()
     ) throws -> IdeaRecord {
+        try reloadIfInsertedExternally()
         if let existing = ideas.first(where: { $0.id == id }) {
             return existing
         }
@@ -377,7 +410,7 @@ final class BoardRepository {
             projectID: projectID, deletedAt: nil, createdAt: now, updatedAt: now,
             sortIndex: try firstSortIndex(in: projectID)
         )
-        try commit {
+        try commit(adding: record) {
             context.insert(StoredIdea(record))
             project?.updatedAt = now
         }
@@ -524,12 +557,14 @@ final class BoardRepository {
     }
 
     /// 只提交全部仍属本项目的有效念头，发现过期标识时保留整批。
-    func softDeleteIdeas(_ ids: Set<UUID>, in projectID: UUID?, ordinaryOnly: Bool = false, protectWaiting: Bool = false) throws {
+    func softDeleteIdeas(_ ids: Set<UUID>, in projectID: UUID?, ordinaryOnly: Bool = false,
+                         protectWaiting: Bool = false, confirmed: [UUID: IdeaRecord]? = nil) throws {
         guard !ids.isEmpty else { return }
         let project = try projectID.map(requireProject)
         let items = try ids.map { id in
             let idea = try requireIdea(id)
             guard idea.projectID == projectID, idea.deletedAt == nil,
+                  confirmed == nil || confirmed?[id] == idea.record,
                   !protectWaiting || !idea.record.isWaiting,
                   !ordinaryOnly || (idea.record.entryKind == .idea && !idea.record.isWaiting) else {
                 throw BoardRepositoryError.invalidIdeaState
@@ -683,6 +718,10 @@ final class BoardRepository {
         }.sorted {
             newestFirst($0.createdAt, $0.id, $1.createdAt, $1.id)
         }
+        return try Snapshot(ideas: ideas, projects: sortedProjects(context, ideas))
+    }
+
+    private static func sortedProjects(_ context: ModelContext, _ ideas: [IdeaRecord]) throws -> [ProjectRecord] {
         // 旧版项目不记录念头活动，排序同时纳入仍保存在项目里的旧念头时间。
         var latestIdeaActivity: [UUID: Date] = [:]
         for idea in ideas {
@@ -697,7 +736,7 @@ final class BoardRepository {
             let otherTime = max($1.updatedAt, latestIdeaActivity[$1.id] ?? .distantPast)
             return newestFirst(time, $0.id, otherTime, $1.id)
         }
-        return Snapshot(ideas: ideas, projects: projects)
+        return projects
     }
 
     /// 相同时间按 UUID 排序，重开时次序不会漂移。
@@ -706,10 +745,22 @@ final class BoardRepository {
     }
 
     /// 先准备完整快照，再保存并一次发布。失败时界面继续读取旧快照。
-    private func commit(_ change: () -> Void) throws {
+    private func commit(adding newIdea: IdeaRecord? = nil, _ change: () -> Void) throws {
         change()
         do {
-            let nextSnapshot = try Self.readSnapshot(from: context)
+            let nextSnapshot: Snapshot
+            if let item = newIdea {
+                // 单条新增只改变一条念头和所属项目的活动时间。
+                var entries = ideas
+                let index = entries.firstIndex {
+                    Self.newestFirst(item.createdAt, item.id, $0.createdAt, $0.id)
+                } ?? entries.endIndex
+                entries.insert(item, at: index)
+                let groups = try item.projectID == nil ? snapshot.projects : Self.sortedProjects(context, entries)
+                nextSnapshot = Snapshot(ideas: entries, projects: groups)
+            } else {
+                nextSnapshot = try Self.readSnapshot(from: context)
+            }
             try saveContext(context)
             publish(nextSnapshot)
         } catch {
@@ -721,6 +772,9 @@ final class BoardRepository {
     /// 快照有实际内容变化时才增加版本。
     private func publish(_ next: Snapshot) {
         guard next != snapshot else { return }
+        lists.removeAll(keepingCapacity: true)
+        cachedSync = nil
+        cachedCounts = nil
         snapshot = next
         contentRevision &+= 1
     }
@@ -775,7 +829,18 @@ final class BoardRepository {
 
 extension BoardRepository {
     /// 首次连接和重连都从这份已经提交的本机数据出发。
-    var syncSnapshot: BoardSyncSnapshot { BoardSyncSnapshot(ideas: ideas, projects: snapshot.projects) }
+    var syncSnapshot: BoardSyncSnapshot {
+        let current = snapshot
+        if let cachedSync { return cachedSync }
+        let value = BoardSyncSnapshot(ideas: current.ideas, projects: current.projects)
+        cachedSync = value
+        return value
+    }
+
+    /// 外部快捷指令只追加。新建和空闲轮询比较数量，实际合并前另行刷新。
+    private func reloadIfInsertedExternally() throws {
+        if try context.fetchCount(FetchDescriptor<StoredIdea>()) != ideas.count { try reload() }
+    }
 
     /// 编辑窗口打开时远端仍可提交。原记录变动后保存两份正文供选择。
     func saveEditedIdea(_ original: IdeaRecord, text: String, projectID: UUID?, host: Bool) throws {
@@ -805,6 +870,7 @@ extension BoardRepository {
 
     /// 在发包前冻结本次内容。程序重开或没有收到回复时，重发同一个标识。
     func preparePhoneSync() throws -> BoardSyncRequest {
+        try reloadIfInsertedExternally()
         var journal = try syncJournal(host: false)
         if var pending = journal.pending {
             guard (1...SyncHello.current).contains(pending.version) else { throw BoardSyncError.wrongVersion }
@@ -862,6 +928,13 @@ extension BoardRepository {
         guard reply.id == request.id, !reply.requiresEmptyLibrary else { throw BoardSyncError.invalidSnapshot }
         var journal = try syncJournal(host: false)
         guard journal.pending == nil || journal.pending?.id == request.id else { throw BoardSyncError.invalidSnapshot }
+        // 完全相同的回包不改库，连接时间由会话维护。新记录留给下一轮。
+        if journal.pending == nil, journal.base == reply.board, request.phone == reply.board,
+           journal.remoteConflictCount == reply.conflicts.count {
+            try reloadIfInsertedExternally()
+            return
+        }
+        try reload()
         let merged = try BoardSyncMerge.merge(base: request.phone, incoming: syncSnapshot, current: reply.board)
         journal.pending = nil
         journal.base = reply.board
@@ -973,7 +1046,9 @@ extension BoardRepository {
                         context.insert(StoredIdea(idea))
                     }
                 }
-                for orphan in oldIdeas.values { context.delete(orphan) }
+                // 外部写入可能发生在刷新之后。只删除确实参与过本轮比较的记录。
+                let compared = Set(ideas.map(\.id))
+                for orphan in oldIdeas.values where compared.contains(orphan.id) { context.delete(orphan) }
                 for removed in oldProjects.values { context.delete(removed) }
             }
             if let row { row.payload = payload }

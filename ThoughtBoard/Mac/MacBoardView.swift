@@ -10,12 +10,20 @@ struct MacBoardView: View {
     @State private var selected: UUID?
     @State private var lastSave: UUID?
     @State private var drafts: [UUID: Draft] = [:]
+    @State private var query = ""
+    @FocusState private var searchFocused: Bool
+    @State private var loaded = false
+    @State private var unreadable = Set<UUID>()
+    @State private var failedDrafts = Set<UUID>()
     @State private var showsDeleted = false
     @State private var showsSync = false
     @State private var projectForm: ProjectForm?
     @State private var removal: Removal?
     @State private var message: String?
     @State private var copiedAt: Date?
+    @State private var copyFeedback = "已复制"
+    @State private var copyAll: ProjectRecord?
+    @State private var pendingWrites: [UUID: Task<Void, Never>] = [:]
     @Environment(\.colorScheme) private var colorScheme
 
     private static let accent = Color(red: 0.57, green: 0.33, blue: 0.22)
@@ -27,7 +35,7 @@ struct MacBoardView: View {
     }
 
     private enum Section: Hashable {
-        case inbox, project(UUID), trash
+        case inbox, project(UUID), trash, todos, memos
 
         var projectID: UUID? {
             if case .project(let id) = self { return id }
@@ -65,6 +73,25 @@ struct MacBoardView: View {
         var text: String {
             original?.entryKind == .memo ? remainder ?? "" : title + (remainder.map { separator + $0 } ?? "")
         }
+        var clipboard: String {
+            original?.entryKind == .memo && !title.isEmpty ? title + "\n" + text : text
+        }
+
+        /// 保留原始版本，编辑期间另一端的修改仍走正常的冲突检测。
+        init(_ edit: LocalEdit) {
+            self.init(id: edit.id, idea: edit.original, project: edit.projectID)
+            if edit.original?.entryKind == .memo {
+                title = edit.title ?? ""
+                remainder = edit.text
+            } else if let newline = edit.text.firstIndex(where: \.isNewline) {
+                title = String(edit.text[..<newline])
+                separator = String(edit.text[newline])
+                remainder = String(edit.text[edit.text.index(after: newline)...])
+            } else {
+                title = edit.text
+                remainder = nil
+            }
+        }
         var isBlank: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         var dirty: Bool {
             text != (original?.text ?? "") || project != original?.projectID
@@ -92,10 +119,28 @@ struct MacBoardView: View {
         }
     }
 
-    private var project: ProjectRecord? { repository.projects.first { $0.id == section.projectID } }
+    private var project: ProjectRecord? { searching ? nil : repository.projects.first { $0.id == section.projectID } }
     private var current: IdeaRecord? { repository.ideas.first { $0.id == selected } }
-    private var active: [IdeaRecord] { repository.activeIdeas(in: section.projectID) }
+    private var searching: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var sectionTitle: String {
+        if searching { return "搜索结果" }
+        switch section {
+        case .todos: return "待办"
+        case .memos: return "备忘录"
+        case .trash: return "项目回收站"
+        default: return project?.name ?? "未归类"
+        }
+    }
+    private var active: [IdeaRecord] {
+        if searching { return repository.searchIdeas(query) }
+        switch section {
+        case .todos: return repository.todos
+        case .memos: return repository.allActiveIdeas.filter { $0.entryKind == .memo }
+        default: return repository.activeIdeas(in: section.projectID)
+        }
+    }
     private var deleted: [IdeaRecord] {
+        if searching || section == .todos || section == .memos { return [] }
         if let id = section.projectID { return repository.deletedIdeas(in: id) }
         return repository.ideas.filter { $0.projectID == nil && $0.deletedAt != nil }
     }
@@ -142,8 +187,17 @@ struct MacBoardView: View {
         } message: { Text(message ?? "") }
         .task {
             sync.load()
+            restoreLocalDrafts()
             if selected == nil { selected = active.first?.id }
         }
+        .onDisappear { flushAllEdits() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in flushAllEdits() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in flushAllEdits() }
+        .confirmationDialog("复制全部？", isPresented: Binding(get: { copyAll != nil },
+            set: { if !$0 { copyAll = nil } }), presenting: copyAll) { item in
+            Button("确认复制全部") { copyProject(item, scope: .all) }
+            Button("取消", role: .cancel) {}
+        } message: { _ in Text("包括「等等」和已删除的念头。") }
         .task(id: copiedAt) {
             guard let copiedAt else { return }
             try? await Task.sleep(for: .seconds(3))
@@ -153,12 +207,24 @@ struct MacBoardView: View {
 
     private var sidebar: some View {
         VStack(spacing: 0) {
+            TextField("搜索", text: Binding(get: { query }, set: { value in
+                query = value
+                showsDeleted = false
+                selected = !searching && section == .trash ? nil : active.first?.id
+            }))
+                .textFieldStyle(.roundedBorder).padding(10).focused($searchFocused)
+                .accessibilityIdentifier("mac-search")
+                .onExitCommand { open(section) }
+            Button("搜索") { searchFocused = true }.keyboardShortcut("f").frame(height: 0).clipped().accessibilityHidden(true)
             List {
+                location(.todos, title: "待办", symbol: "checklist", count: repository.todos.count)
+                location(.memos, title: "备忘录", symbol: "doc.text",
+                         count: repository.allActiveIdeas.filter { $0.entryKind == .memo }.count)
                 location(.inbox, title: "未归类", symbol: "tray", count: repository.activeIdeas(in: nil).count)
                 SwiftUI.Section {
                     ForEach(repository.projects) { project in
                         location(.project(project.id), title: project.name, symbol: "circle.fill",
-                                 count: repository.activeIdeas(in: project.id).count, color: projectColor(project.colorToken))
+                                 count: repository.activeCounts[project.id] ?? 0, color: projectColor(project.colorToken))
                     }
                 } header: {
                     HStack {
@@ -220,29 +286,40 @@ struct MacBoardView: View {
         VStack(spacing: 0) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(project?.name ?? (section == .trash ? "项目回收站" : "未归类"))
+                    Text(sectionTitle)
                         .font(.title2.weight(.semibold))
-                    Text(section == .trash ? "\(repository.deletedProjects.count) 个项目" : "\(active.count) 条念头")
+                    Text(!searching && section == .trash ? "\(repository.deletedProjects.count) 个项目" : "\(active.count) 条念头")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 4)
-                if let project {
+                if let project, !searching {
                     Menu("复制项目", systemImage: "doc.on.doc") {
-                        Button("全部，包括已删除") { copy(repository.copyContent(for: project, scope: .all).text) }
-                        Button("项目名和有效念头") { copy(repository.copyContent(for: project, scope: .active).text) }
+                        Button("全部，包括已删除") { copyAll = project }
+                        Button("项目名和有效念头") { copyProject(project, scope: .active) }
                     }
                     .fixedSize().accessibilityIdentifier("mac-copy-project")
                 }
             }
             .padding(13)
             Divider()
-            if section == .trash { trashList }
+            if section == .trash && !searching { trashList }
             else {
                 ScrollViewReader { scroll in
                     ScrollView {
                         LazyVStack(spacing: 3) {
-                            if !showsDeleted {
-                                ForEach(drafts.values.filter { $0.original == nil && $0.project == section.projectID }.sorted {
+                            if searching {
+                                ForEach(repository.searchProjects(query)) { item in
+                                    Button { open(.project(item.id)) } label: {
+                                        Label(item.name, systemImage: "folder").frame(maxWidth: .infinity, alignment: .leading)
+                                    }.buttonStyle(.plain).padding(9)
+                                }
+                            }
+                            if !showsDeleted && !searching && section != .todos && section != .memos {
+                                ForEach(drafts.values.filter { draft in
+                                    if let original = draft.original, repository.allActiveIdeas.contains(where: { $0.id == original.id }) { return false }
+                                    let target = draft.project.flatMap { id in repository.projects.contains { $0.id == id } ? id : nil }
+                                    return target == section.projectID
+                                }.sorted {
                                     $0.id.uuidString < $1.id.uuidString
                                 }, id: \.id) { draft in
                                     Button {
@@ -256,7 +333,13 @@ struct MacBoardView: View {
                                                 in: RoundedRectangle(cornerRadius: 8))
                                 }
                             }
-                            ForEach(showsDeleted ? deleted : active) { idea in
+                            let rows = showsDeleted ? deleted : active
+                            let waiting = rows.filter(\.isWaiting)
+                            ForEach(rows) { idea in
+                                if !searching, !showsDeleted, section != .todos, section != .memos, idea.id == waiting.first?.id {
+                                    Divider()
+                                    Text("等等 · \(waiting.count)").font(.subheadline).frame(maxWidth: .infinity, alignment: .leading).padding(8)
+                                }
                                 HStack {
                                     if idea.entryKind == .todo && idea.deletedAt == nil && (!idea.isRoutine || idea.scheduled(on: .now)) {
                                         let checked = idea.marked(on: .now)
@@ -328,9 +411,9 @@ struct MacBoardView: View {
         .accessibilityAddTraits(selected == idea.id ? .isSelected : [])
         .accessibilityIdentifier("mac-idea-row")
         .contextMenu {
-            Button("复制念头") { copy(idea.text) }
+            Button("复制念头") { copy(idea.fullText) }
             if idea.deletedAt == nil {
-                if section.projectID != nil {
+                if !searching, section.projectID != nil {
                     Button("上移一位") { reorder(idea, offset: -1) }
                     Button("下移一位") { reorder(idea, offset: 1) }
                 }
@@ -392,7 +475,7 @@ struct MacBoardView: View {
         }
     }
 
-    /// 草稿留在窗口。远端更新发生时，下次保存会比较打开时的原文。
+    /// 草稿留在本机。远端更新发生时，下次保存会比较打开时的原文。
     private func edit(_ draft: Draft) -> some View {
         let deleted = current?.deletedAt != nil && !draft.dirty
         return VStack(spacing: 0) {
@@ -403,7 +486,7 @@ struct MacBoardView: View {
                 }
                 .labelsHidden().frame(maxWidth: 165).disabled(deleted || draft.original?.isRoutine == true)
                 Spacer()
-                Button("复制念头", systemImage: "doc.on.doc") { copy(draft.text) }
+                Button("复制念头", systemImage: "doc.on.doc") { copy(draft.clipboard) }
                     .disabled(draft.isBlank).accessibilityIdentifier("mac-copy-idea")
                 if let current {
                     Menu("念头操作", systemImage: "ellipsis") {
@@ -435,7 +518,7 @@ struct MacBoardView: View {
                 TextEditor(text: Binding(get: { drafts[draft.id]?.remainder ?? draft.remainder ?? "" }, set: { value in
                     var updated = drafts[draft.id] ?? draft
                     updated.remainder = value.isEmpty && draft.remainder == nil ? nil : value
-                    drafts[draft.id] = updated
+                    stash(updated)
                 }))
                 .font(.body).lineSpacing(7).scrollContentBackground(.hidden)
                 .accessibilityLabel("念头正文").accessibilityIdentifier("mac-idea-body")
@@ -444,12 +527,16 @@ struct MacBoardView: View {
             .padding(.horizontal, 24).padding(.vertical, 19)
             Divider()
             HStack {
-                Text(copiedAt != nil ? "已复制" : deleted ? "已删除" : draft.dirty ? "有未保存的修改" : draft.original == nil ? "新念头" : "已保存")
+                Text(saveStatus(draft, deleted: deleted))
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if deleted, let current {
                     Button("恢复念头") { perform { try repository.restoreIdea(current.id) } }
                 } else {
+                    Button("保存") { save(draft) }
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .disabled(draft.isBlank || !draft.dirty)
+                        .frame(width: 0, height: 0).clipped().accessibilityHidden(true)
                     Button(draft.original == nil ? "保存念头" : "保存修改") { save(draft) }
                         .keyboardShortcut("s", modifiers: .command)
                         .buttonStyle(.borderedProminent).disabled(draft.isBlank || !draft.dirty)
@@ -465,18 +552,84 @@ struct MacBoardView: View {
         Binding(get: { (drafts[draft.id] ?? draft)[keyPath: key] }, set: { value in
             var updated = drafts[draft.id] ?? draft
             updated[keyPath: key] = value
-            drafts[draft.id] = updated
+            stash(updated)
         })
     }
 
+    /// 测试只访问隔离目录，草稿不进入同步快照。
+    private var localEdits: LocalEdits {
+        var root = URL.applicationSupportDirectory
+        #if DEBUG
+        if let path = ProcessInfo.processInfo.environment["THOUGHT_BOARD_MAC_TEST_STORE"], path.hasPrefix("/") {
+            root = URL(fileURLWithPath: path).deletingLastPathComponent()
+        }
+        #endif
+        return LocalEdits(directory: root.appending(path: "ThoughtBoard/Edits", directoryHint: .isDirectory))
+    }
+
+    private func saveStatus(_ draft: Draft, deleted: Bool) -> String {
+        if failedDrafts.contains(draft.id) { return "草稿没能写入，暂时只在窗口里" }
+        if copiedAt != nil { return copyFeedback }
+        if pendingWrites[draft.id] != nil { return "正在保存草稿…" }
+        if deleted { return "已删除" }
+        if draft.dirty { return "草稿已保存在这台 Mac" }
+        return draft.original == nil ? "新念头" : "已保存"
+    }
+
+    private func restoreLocalDrafts() {
+        guard !loaded else { return }
+        loaded = true
+        do {
+            for id in try localEdits.ids() {
+                do {
+                    guard let item = try localEdits.load(id) else { continue }
+                    if let saved = repository.ideas.first(where: { $0.id == id }),
+                       item.text == saved.text, item.title == saved.title, item.projectID == saved.projectID {
+                        try localEdits.remove(id)
+                    } else { drafts[id] = Draft(item) }
+                } catch { unreadable.insert(id) }
+            }
+            if !unreadable.isEmpty { message = "部分本机草稿无法恢复，已保留原件。" }
+        } catch { message = "读不到本机草稿目录。" }
+    }
+
+    private func stash(_ draft: Draft) {
+        drafts[draft.id] = draft
+        pendingWrites[draft.id]?.cancel()
+        pendingWrites[draft.id] = Task {
+            try? await Task.sleep(for: .milliseconds(280))
+            if !Task.isCancelled { flushEdit(draft.id) }
+        }
+    }
+
+    private func flushAllEdits() {
+        for id in Array(pendingWrites.keys) { flushEdit(id) }
+    }
+
+    private func flushEdit(_ id: UUID) {
+        pendingWrites.removeValue(forKey: id)?.cancel()
+        guard let draft = drafts[id] else { return }
+        guard !unreadable.contains(draft.id) else { failedDrafts.insert(draft.id); return }
+        do {
+            if draft.dirty {
+                let title = draft.original?.entryKind == .memo ? draft.title : nil
+                try localEdits.save(LocalEdit(id: draft.id, original: draft.original, text: draft.text,
+                                              title: title, projectID: draft.project))
+            } else { try localEdits.remove(draft.id) }
+            failedDrafts.remove(draft.id)
+        } catch { failedDrafts.insert(draft.id) }
+    }
+
     private func open(_ target: Section) {
+        query = ""
         section = target
         showsDeleted = false
-        selected = target == .trash ? nil : repository.activeIdeas(in: target.projectID).first?.id
+        selected = target == .trash ? nil : active.first?.id
     }
 
     private func newIdea() {
-        if section == .trash { open(.inbox) }
+        query = ""
+        if section == .trash || section == .todos || section == .memos { open(.inbox) }
         let draft = Draft(idea: nil, project: section.projectID)
         drafts[draft.id] = draft
         selected = draft.id
@@ -495,9 +648,17 @@ struct MacBoardView: View {
             } else {
                 try repository.createIdea(text: draft.text, source: .typed, projectID: draft.project, id: draft.id)
             }
+            pendingWrites.removeValue(forKey: draft.id)?.cancel()
             drafts.removeValue(forKey: draft.id)
+            failedDrafts.remove(draft.id)
+            if !unreadable.contains(draft.id) {
+                do { try localEdits.remove(draft.id) }
+                catch { message = "正文已保存，未能清除本机草稿。" }
+            }
             if let saved = repository.ideas.first(where: { $0.id == draft.id }) {
-                section = saved.projectID.map(Section.project) ?? .inbox
+                if !searching && section != .todos && section != .memos {
+                    section = saved.projectID.map(Section.project) ?? .inbox
+                }
                 if draft.original == nil { lastSave = saved.id }
             }
             sync.refreshStatus()
@@ -526,9 +687,17 @@ struct MacBoardView: View {
         }
     }
 
-    private func copy(_ text: String) {
+    private func copyProject(_ item: ProjectRecord, scope: ProjectCopyScope) {
+        guard let fresh = repository.projects.first(where: { $0.id == item.id }) else { return }
+        let result = repository.copyContent(for: fresh, scope: scope)
+        let skipped = repository.activeIdeas(in: fresh.id).filter(\.isWaiting).count
+        let suffix = scope == .active && skipped > 0 ? "，跳过「等等」\(skipped) 条" : ""
+        copy(result.text, feedback: "已复制 \(result.count) 条" + suffix)
+    }
+
+    private func copy(_ text: String, feedback: String = "已复制") {
         guard !text.isEmpty else { return }
-        perform { try copyText(text); copiedAt = Date() }
+        perform { try copyText(text); copyFeedback = feedback; copiedAt = Date() }
     }
 
     private func perform(_ operation: () throws -> Void) {
